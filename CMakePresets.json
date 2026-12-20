@@ -1,0 +1,28 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": { "major": 3, "minor": 21, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "gcc",
+      "displayName": "GNU Arm toolchain (arm-none-eabi-gcc)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/gcc",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-gcc.cmake"
+    },
+    {
+      "name": "clang",
+      "displayName": "LLVM (clang, ld.lld, llvm-objcopy)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/clang",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-clang.cmake"
+    }
+  ],
+  "buildPresets": [
+    { "name": "gcc", "configurePreset": "gcc" },
+    { "name": "clang", "configurePreset": "clang" }
+  ],
+  "testPresets": [
+    { "name": "gcc", "configurePreset": "gcc", "output": { "outputOnFailure": true } },
+    { "name": "clang", "configurePreset": "clang", "output": { "outputOnFailure": true } }
+  ]
+}
