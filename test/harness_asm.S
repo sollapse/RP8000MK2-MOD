@@ -39,10 +39,11 @@ harness_fault:
         b       fault_report
 
 @ uint32_t call_firmware(uint32_t a0, uint32_t a1, uint32_t fn): calls the
-@ firmware's function at fn (a Thumb address) with r0 = a0, r1 = a1 and r4-r11
-@ holding marks; stores the r0 it returns in fw_result, and returns a bit for
-@ each of r4-r11 that came back changed, and 0x100 if sp did. It saves r3 as
-@ well, so that the firmware runs with sp 8-byte aligned, as AAPCS calls it.
+@ firmware's function at fn (a Thumb address) with r0 = a0, r1 = a1, r2 and r3
+@ from fw_args, and r4-r11 holding marks; stores the r0-r3 it returns in fw_out
+@ (fw_result is its r0), and returns a bit for each of r4-r11 that came back
+@ changed, and 0x100 if sp did. It saves r3 as well, so that the firmware runs
+@ with sp 8-byte aligned, as AAPCS calls it.
         .section .text.call_firmware, "ax", %progbits
         .global call_firmware
         .thumb_func
@@ -60,9 +61,12 @@ call_firmware:
         ldr     r2, =saved_sp
         mov     r3, sp
         str     r3, [r2]
+        ldr     r3, =fw_args
+        ldr     r2, [r3]
+        ldr     r3, [r3, #4]
         blx     r12
-        ldr     r1, =fw_result
-        str     r0, [r1]
+        ldr     r12, =fw_out
+        stm     r12, {r0-r3}
         movs    r0, #0
         ldr     r1, =0x44444444
         cmp     r4, r1
@@ -109,6 +113,11 @@ call_firmware:
         .p2align 2
 saved_sp:
         .space  4
+        .global fw_out
         .global fw_result
+fw_out:
 fw_result:
-        .space  4
+        .space  16
+        .global fw_args
+fw_args:
+        .space  8

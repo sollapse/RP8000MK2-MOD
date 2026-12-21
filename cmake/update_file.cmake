@@ -23,12 +23,27 @@ set(HEAD 48)
 set(IMAGE_SIZE 131072)
 set(PROGRAMMED_START 16384)
 set(PROGRAMMED_END 77824)
-# The hooks: each one's address and the stock bytes its bl replaces. The patch
-# is the one other part of the patch-only link, and update_file.ld places the
-# parts in address order.
+# The hooks: each one's address and the stock bytes it replaces, with a bl but
+# for the last, which replaces two words of a table. The patch is the one other
+# part of the patch-only link, and update_file.ld places the parts in address
+# order.
 set(HOOKS
+  0x4a48 6c4a906c   # ldr r2, [pc, #0x1b0]; ldr r0, [r2, #0x48], in the LED update
+  0x5cca fcf7cbfc   # bl 0x2664 (a Platter Play note's period), in 0x5c64
+  0x61de fef77bfb   # bl 0x48d8 (the LED update), in the main loop
   0x61f2 05f02dfa   # bl 0xb650 (the ADC task), in the main loop
-  0x8ea2 824c0190)  # ldr r4, [pc, #0x208]; str r0, [sp, #4], in the MIDI packet dispatcher
+  0x8ea2 824c0190   # ldr r4, [pc, #0x208]; str r0, [sp, #4], in the MIDI packet dispatcher
+  0xb57a 2a4d211c   # ldr r5, [pc, #0xa8]; adds r1, r4, #0, in 0xb44c (the target speed in r4)
+  0xb582 f7f76ff8   # bl 0x2664 (the target period), in 0xb44c
+  0xb8f8 9968194a   # ldr r1, [r3, #8]; ldr r2, [pc, #0x64], in the strobe's 0xb890
+  0xbe00 0b4b9a64   # ldr r3, [pc, #0x2c]; str r2, [r3, #0x48], in 0xbdd4 (a Platter Play bend's end)
+  0xbe90 9364134b   # str r3, [r2, #0x48]; ldr r3, [pc, #0x4c], in 0xbe34 (a bend up)
+  0xbecc 9364044b   # str r3, [r2, #0x48]; ldr r3, [pc, #0x10], in 0xbe34 (a bend down)
+  0xc180 fff7aef8   # bl 0xb2e0 (the brake ramp), in the button task at START/STOP
+  0xc35a fff777f8   # bl 0xb44c, the 45 button
+  0xc6b6 fef7c9fe   # bl 0xb44c, the 33 button
+  0xc73c f5f792ff   # bl 0x2664 (the ramp's period), in 0xc708
+  0x10a94 49b6000041b60000)  # .word 0xb649, 0xb641: the ADC task's handlers for the pitch fader's halves
 
 function(fail)
   if(MODE STREQUAL "verify" AND IN)

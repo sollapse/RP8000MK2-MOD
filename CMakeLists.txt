@@ -1,6 +1,7 @@
 # Builds the Reloop RP-8000 MK2 firmware 1.13 update file with MIDI control of
-# START/STOP, torque and brake time (src/midi_mod.s) from the stock update
-# file RP8000mk2v113.bin; see README.md.
+# START/STOP, torque, brake time, speed, pitch and the pitch fader's range, and a
+# fourth speed of 16 2/3 rpm (src/midi_mod.s), from the stock update file
+# RP8000mk2v113.bin; see README.md.
 #
 # Any GNU-compatible Arm toolchain that assembles for the Cortex-M0+ works. Pick
 # one with a preset (CMakePresets.json) or a toolchain file from cmake/:
@@ -40,9 +41,9 @@ endif()
 project(RP8000mk2v113_midi_mod LANGUAGES ASM)
 
 set(STOCK_SHA256 358140aa448d8f6bee4414fd455dd46b3107d282bb073d7455a4aa6ca4dbcd4a)
-# The update file built from these sources and tested on the turntable; the
-# build says whether its output is the same.
-set(TESTED_SHA256 5e34d1b8eb9d0166b617ed5fbb7a82ca3273b9dd522843315a4e0994570b9995)
+# The update file last tested on the turntable; the build says whether its
+# output is the same.
+set(TESTED_SHA256 a6df86700e0306479916912de560728d73a50962d0f66decb14ca015a1df6c00)
 set(OUTPUT_FILE "${CMAKE_CURRENT_BINARY_DIR}/RP8000mk2v113_midi-mod.bin")
 set(CPU_FLAGS -mcpu=cortex-m0plus -mthumb)
 

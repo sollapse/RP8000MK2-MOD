@@ -3,14 +3,18 @@
    firmware's SRAM_U). The test image (run_tests.py) is the firmware image, this
    harness after it at 0x20000 and the scenario table at 0x30000. The harness
    calls the firmware's code as the firmware's main loop does: the MIDI packet
-   dispatcher at 0x8EA0; the ADC task's steps for a new reading of a dial (the
-   filter at 0xB1C4, then the dial's handler from the table at 0x10A8C); and
-   the function the main loop calls at 0x61F2, which is the ADC task in the
-   stock image and the patch's report task in the patched one. The ADC task
-   drives the ADC, which the board does not have: in both images run_tests.py
-   puts a stand-in at 0xB650 that counts its calls in adc_task_calls. The
-   harness prints one line per step through semihosting. Unaligned accesses
-   trap, as they do on the Cortex-M0+. */
+   dispatcher at 0x8EA0; the ADC task's steps for a new reading of a dial or of
+   a half of the pitch fader (the filter at 0xB1C4, then the handler from the
+   table at 0x10A8C); and the function the main loop calls at 0x61F2, which is
+   the ADC task in the stock image and the patch's report task in the patched
+   one; the button task at 0xBEF0; and, at another call that the patch takes
+   over, the function called there, so that each image runs its own. The ADC
+   task drives the ADC, which the board does not have: in both images
+   run_tests.py puts a stand-in at 0xB650 that counts its calls in
+   adc_task_calls. The strobe's timer is not RAM on QEMU's board, so the
+   strobe's step at 0xB8F8 is run with a stand-in for it. The harness prints one
+   line per step through semihosting. Unaligned accesses trap, as they do on the
+   Cortex-M0+. */
 #include <stdint.h>
 
 /* The steps, one word for the operation and then its arguments, up to OP_END;
@@ -28,6 +32,7 @@ extern volatile uint32_t adc_task_calls; /* harness.ld */
 #define RING_INDEX   (PKT + 0x37B) /* TT LINK ring's write index */
 #define CC0          (PKT + 0x607) /* the torque dial's MIDI value */
 #define CC1          (PKT + 0x609) /* the brake dial's */
+#define BEND_REPORT  (PKT + 0x60C) /* the pitch bend the firmware reports, 16 bits; +2 the one it last sent */
 #define ADC          0x20000448u
 #define TORQUE_POS   (ADC + 0x0E)  /* the dials' filtered readings, 16 bits */
 #define BRAKE_POS    (ADC + 0x12)
@@ -35,17 +40,31 @@ extern volatile uint32_t adc_task_calls; /* harness.ld */
 #define BRAKE70      (ADC + 0x24)
 #define BRAKE        (ADC + 0x25)  /* brake time in tenths */
 #define REPORTED     (ADC + 0x26)  /* the patch's: the values last reported, 2 bytes */
+#define PITCH_BEND   (ADC + 0x2A)  /* the patch's: a MIDI pitch bend in effect (bit 15) and its value, 16 bits */
 #define RATE         (ADC + 0x30)  /* brake ramp, 32 bits */
+#define ADC_PERIOD   (ADC + 0x34)  /* the target period, 32 bits, */
+#define TARGET       (ADC + 0x38)  /* from the target speed, 32 bits */
+#define MOTION       0x200004A4u   /* the motor's: +4 and +6 16 bits, +0xA its drive for its period */
+#define RAMP_PERIOD  0x200004E8u   /* the motor's: the ramp's period, */
+#define PERIOD       0x200004ECu   /* the target period */
+#define RAMP_COPY    0x200004F0u   /* and the ramp's again, 32 bits each */
+#define SPEED        0x20000B91u   /* the patch's speed state, */
+#define BLINK        0x20000BB3u   /* blink clock */
+#define SPEED_REP    0x20000BBFu   /* and CC 88 value last reported */
 #define STARTUP      0x20000BA0u   /* 16 bits; while nonzero, the ADC task calls the handlers for every reading */
 #define ACT_A        0x20000BBAu   /* set by 0xB208, which the handlers call */
 #define ACT_B        0x20000BBBu
+#define SPEED_BYTE   0x20000BE8u   /* panel state + 0x20: bit 3 33 1/3, bit 2 45, bit 1 78 */
 #define MOTOR        0x20000BE9u   /* panel state + 0x21, bit 0 running */
 #define PANEL22      0x20000BEAu
 #define ENABLE       0x20000BECu   /* panel state + 0x24, bit 0 START/STOP drives the motor */
-#define EVENT        0x20000BF1u   /* panel state + 0x29, bit 0 START/STOP pressed */
+#define EVENT        0x20000BF1u   /* panel state + 0x29, bit 0 START/STOP pressed, bit 2 45, bit 6 33 */
+#define HELD         0x20000BF2u   /* panel state + 0x2A: the buttons down, bit 2 45, bit 6 33 */
+#define LEDS         0x20000C4Bu   /* bit 7 33, bit 6 45, bit 1 Pitch Reset */
 #define MODE         0x20000C4Du   /* display mode: 5 torque, 6 brake time */
 #define TIMEOUT      0x20000C52u   /* 16 bits, the display mode's */
 #define IDLE         0x20000C56u   /* 16 bits, cleared by 0xB208 */
+#define PP_NOTE      0x20000C65u   /* bit 3: a Platter Play note set the motor's period */
 #define SCB_CCR      0xE000ED14u
 
 #define DISPATCHER   0x00008EA1u   /* firmware functions, Thumb */
@@ -53,17 +72,25 @@ extern volatile uint32_t adc_task_calls; /* harness.ld */
 #define BRAKE_DIAL   0x0000B31Du
 #define DIAL_TABLE   0x00010A8Cu
 #define MAIN_LOOP_BL 0x000061F2u
+#define BUTTON_TASK  0x0000BEF1u
+#define STROBE_33    0x0000B8F8u   /* in 0xB890: the strobe's MOD for 33 1/3 */
 
 #define B(a) (*(volatile uint8_t *)(a))
 #define H(a) (*(volatile uint16_t *)(a))
 #define W(a) (*(volatile uint32_t *)(a))
 
 enum { OP_END, OP_RESET, OP_SEND, OP_CONSUME, OP_SETEV, OP_SETMOTOR, OP_SETEN,
-       OP_DIAL, OP_TICK, OP_DRAIN, OP_RESYNC, OP_POKE };
+       OP_DIAL, OP_TICK, OP_DRAIN, OP_RESYNC, OP_POKE, OP_BUTTONS, OP_SENDBT,
+       OP_CALL, OP_CALLBL, OP_STROBE, OP_SENDFADER };
 
-/* harness_asm.S: a bit set = register not preserved; the function's r0 in fw_result */
+/* harness_asm.S: a bit set = register not preserved; r2 and r3 from fw_args;
+   the r0-r3 the function returns in fw_out, r0 also as fw_result */
 uint32_t call_firmware(uint32_t a0, uint32_t a1, uint32_t fn);
-extern uint32_t fw_result;
+extern uint32_t fw_result, fw_out[4], fw_args[2];
+
+/* The strobe's timer, TPM1, as far as 0xB890 uses it: +8 MOD, +0x10 C0V. */
+static volatile uint32_t tpm[5];
+static uint32_t step_result; /* the r0 of a call step */
 
 static void sh_write0(const char *s)
 {
@@ -121,13 +148,17 @@ __attribute__((noreturn)) static void fail(const char *s)
 }
 
 /* What the trace shows apart from the hash: the bytes that the patch and the
-   firmware's own button task and dial handlers may change. */
+   firmware's own button task and dial handlers may change, and the ones where
+   the patch keeps a MIDI pitch bend and has the firmware report it. */
 static int shown(uint32_t a)
 {
   return a == EVENT || a == MOTOR || a == PANEL22 || a == CC0 || a == CC1 || a == ACT_A || a == ACT_B ||
          a == MODE || (a >= TIMEOUT && a < TIMEOUT + 2) || (a >= IDLE && a < IDLE + 2) ||
          (a >= TORQUE_POS && a < TORQUE_POS + 2) || (a >= BRAKE_POS && a < BRAKE_POS + 2) ||
-         (a >= TORQUE && a < REPORTED + 2) || (a >= RATE && a < RATE + 4) || (a >= QUEUE && a <= QUEUE_READ);
+         (a >= TORQUE && a < REPORTED + 2) || (a >= RATE && a < ADC_PERIOD + 4) || (a >= QUEUE && a <= QUEUE_READ) ||
+         (a >= RAMP_PERIOD && a < RAMP_COPY + 4) || a == SPEED || a == BLINK || a == SPEED_REP || a == HELD ||
+         a == LEDS || (a >= MOTION + 4 && a < MOTION + 8) || (a >= MOTION + 0xA && a < MOTION + 0xC) ||
+         (a >= PITCH_BEND && a < PITCH_BEND + 2) || (a >= BEND_REPORT && a < BEND_REPORT + 4);
 }
 
 /* FNV-1a over the rest of the firmware's RAM. */
@@ -172,6 +203,27 @@ static void trace(uint32_t step, uint32_t regs)
   put_field("qw", B(QUEUE_WRITE), 2);
   put_field("qr", B(QUEUE_READ), 2);
   put_field("at", adc_task_calls, 4);
+  put_field("sp", B(SPEED_BYTE), 2);
+  put_field("hd", B(HELD), 2);
+  put_field("pn", B(PP_NOTE), 2);
+  put_field("s0", B(SPEED), 2);
+  put_field("s1", B(BLINK), 2);
+  put_field("s2", B(SPEED_REP), 2);
+  put_field("lb", B(LEDS), 2);
+  put_field("tg", W(TARGET), 8);
+  put_field("ap", W(ADC_PERIOD), 8);
+  put_field("pd", W(PERIOD), 8);
+  put_field("rp", W(RAMP_PERIOD), 8);
+  put_field("rc", W(RAMP_COPY), 8);
+  put_field("m4", H(MOTION + 4), 4);
+  put_field("m6", H(MOTION + 6), 4);
+  put_field("dv", H(MOTION + 0xA), 4);
+  put_field("fr", step_result, 8);
+  put_field("sm", tpm[2], 8);
+  put_field("sc", tpm[4], 8);
+  put_field("pb", H(PITCH_BEND), 4);
+  put_field("pr", H(BEND_REPORT), 4);
+  put_field("pe", H(BEND_REPORT + 2), 4);
   /* the packets queued since the last trace */
   put_str(" q=");
   uint32_t end = B(QUEUE_WRITE);
@@ -209,7 +261,7 @@ static uint32_t bl_target(uint32_t a)
 {
   uint32_t hi = H(a), lo = H(a + 2);
   if ((hi & 0xF800u) != 0xF000u || (lo & 0xD000u) != 0xD000u)
-    fail("NO BL at the main loop's call");
+    fail("NO BL at a call site");
   uint32_t s = (hi >> 10) & 1, i1 = !(((lo >> 13) & 1) ^ s), i2 = !(((lo >> 11) & 1) ^ s);
   uint32_t offset = (s << 24) | (i1 << 23) | (i2 << 22) | ((hi & 0x3FFu) << 12) | ((lo & 0x7FFu) << 1);
   if (s)
@@ -224,6 +276,7 @@ void harness_main(void)
   const uint32_t main_loop_call = bl_target(MAIN_LOOP_BL);
   const uint32_t *p = scenarios;
   for (uint32_t step = 0;; ++step) {
+    step_result = 0;
     switch (*p++) {
     case OP_END:
       sh_write0("END\n");
@@ -236,7 +289,10 @@ void harness_main(void)
       B(MOTOR) = (uint8_t)p[1];
       B(EVENT) = (uint8_t)p[2];
       B(ENABLE) = (uint8_t)p[3];
-      p += 4;
+      B(SPEED_BYTE) = (uint8_t)p[4];
+      p += 5;
+      for (uint32_t i = 0; i < 5; ++i)
+        tpm[i] = 0;
       trace(step, 0);
       break;
     case OP_SEND: {
@@ -269,7 +325,7 @@ void harness_main(void)
       B(ENABLE) = (uint8_t)*p++;
       trace(step, 0);
       break;
-    case OP_DIAL: { /* the ADC task with a new reading of dial i (0 torque, 1 brake) */
+    case OP_DIAL: { /* the ADC task with a new reading of channel i (0 torque, 1 brake, 2 and 3 the pitch fader) */
       uint32_t i = p[0], reading = p[1];
       p += 2;
       H(ADC + 4 + 2 * i) = (uint16_t)reading;
@@ -306,6 +362,83 @@ void harness_main(void)
       else
         W(a) = v;
       trace(step, 0);
+      break;
+    }
+    case OP_BUTTONS: { /* the buttons down, the presses, then the button task */
+      B(HELD) = (uint8_t)p[0];
+      B(EVENT) = B(EVENT) | (uint8_t)p[1];
+      p += 2;
+      trace(step, call_firmware(0, 0, BUTTON_TASK));
+      break;
+    }
+    case OP_SENDBT: { /* a packet, then a press of the buttons down and the button task, then none down */
+      uint32_t source = p[0];
+      B(PKT + 5) = (uint8_t)p[1];
+      B(PKT + 6) = (uint8_t)p[2];
+      B(PKT + 7) = (uint8_t)p[3];
+      B(PKT + 8) = (uint8_t)p[4];
+      uint32_t regs = call_firmware(source, 0, DISPATCHER);
+      B(HELD) = (uint8_t)p[5];
+      B(EVENT) = B(EVENT) | (uint8_t)p[6];
+      p += 7;
+      regs |= call_firmware(0, 0, BUTTON_TASK);
+      B(HELD) = 0;
+      trace(step, regs);
+      break;
+    }
+    case OP_CALL:   /* function, r0-r3 */
+    case OP_CALLBL: { /* the function a BL calls, r0-r3 */
+      uint32_t fn = p[-1] == OP_CALL ? p[0] : bl_target(p[0]);
+      fw_args[0] = p[3];
+      fw_args[1] = p[4];
+      uint32_t regs = call_firmware(p[1], p[2], fn);
+      fw_args[0] = fw_args[1] = 0;
+      step_result = fw_result;
+      p += 5;
+      trace(step, regs);
+      break;
+    }
+    case OP_STROBE: { /* 0xB890 at 33 1/3 from 0xB8F8, with the timer's MOD and C0V */
+      tpm[2] = p[0];
+      tpm[4] = p[1];
+      p += 2;
+      uint32_t regs = 0, mod, want, code = H(STROBE_33 + 2);
+      if (H(STROBE_33) == 0x6899u && (code & 0xFF00u) == 0x4A00u) { /* ldr r1, [r3, #8]; ldr r2, [pc, #imm] */
+        mod = tpm[2];
+        want = W(((STROBE_33 + 2 + 4) & ~3u) + 4 * (code & 0xFFu));
+      } else {
+        fw_args[1] = (uint32_t)tpm; /* r3 */
+        regs = call_firmware(0, 0, bl_target(STROBE_33));
+        fw_args[1] = 0;
+        if (fw_out[3] != (uint32_t)tpm)
+          regs |= 0x200; /* r3 not kept */
+        mod = fw_out[1];
+        want = fw_out[2];
+      }
+      if (mod != want) { /* 0xB8FC-0xB920 */
+        tpm[4] = 0xBB8;
+        tpm[2] = want;
+      }
+      trace(step, regs);
+      break;
+    }
+    case OP_SENDFADER: { /* a packet, then the pitch fader's halves where the ADC task leaves them, then a function */
+      uint32_t source = p[0], plus = p[5], minus = p[6], fn = p[7];
+      B(PKT + 5) = (uint8_t)p[1];
+      B(PKT + 6) = (uint8_t)p[2];
+      B(PKT + 7) = (uint8_t)p[3];
+      B(PKT + 8) = (uint8_t)p[4];
+      p += 8;
+      uint32_t regs = call_firmware(source, 0, DISPATCHER);
+      H(ADC + 0x0A) = (uint16_t)plus; /* channel 3, the + half: its reading, */
+      H(ADC + 0x18) = (uint16_t)plus; /* the filter's own */
+      H(ADC + 0x1A) = (uint16_t)plus; /* and the filtered one */
+      H(ADC + 0x08) = (uint16_t)minus; /* channel 2, the - half */
+      H(ADC + 0x14) = (uint16_t)minus;
+      H(ADC + 0x16) = (uint16_t)minus;
+      if (fn)
+        regs |= call_firmware(0, 0, fn);
+      trace(step, regs);
       break;
     }
     default:
