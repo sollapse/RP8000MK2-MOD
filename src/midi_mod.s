@@ -1,6 +1,6 @@
 @ MIDI control for the Reloop RP-8000 MK2 firmware 1.13 (Kinetis KL2x,
 @ Cortex-M0+, flash at 0): START/STOP by note 1; the pitch fader's range by
-@ notes 3 to 5; torque, brake time and speed by Control Change, which the
+@ notes 8 to 10; torque, brake time and speed by Control Change, which the
 @ turntable also reports; the pitch by pitch bend; and a fourth speed, 16 2/3
 @ rpm, by MIDI and by the speed buttons, which Platter Play keeps.
 @
@@ -9,8 +9,8 @@
 @ 13 for deck 2, 14 for deck 3, 15 for deck 4 (status low nibble 0xB + deck).
 @ Like the firmware's own external controls on that channel (notes 0x02, 0x06,
 @ 0x07, 0x0C, 0x0D, 0x0E), messages count from the computer's USB port and from
-@ TT LINK alike, as cable-0 USB-MIDI packets. The firmware ignores notes 1, 3,
-@ 4 and 5, every Control Change and pitch bend there, so nothing else answers
+@ TT LINK alike, as cable-0 USB-MIDI packets. The firmware ignores notes 1, 8,
+@ 9 and 10, every Control Change and pitch bend there, so nothing else answers
 @ them; it still forwards them to TT LINK as before.
 @
 @ START/STOP, note 1: the note the firmware sends for START/STOP.
@@ -27,8 +27,8 @@
 @ stops the motor. A request then does nothing, since a press event would only
 @ send a Note On without its Note Off.
 @
-@ The pitch fader's range, notes 3 to 5, Note On with velocity 1-127:
-@   note 3 +/-8%, note 4 +/-16%, note 5 +/-50%.
+@ The pitch fader's range, notes 8 to 10, Note On with velocity 1-127:
+@   note 8 +/-8%, note 9 +/-16%, note 10 +/-50%.
 @ Note Off, and Note On with velocity 0, do nothing. A request for a range other
 @ than the deck's does what the 8% and 16% buttons do (0xC510-0xC574,
 @ 0xC5B2-0xC5F8): the speed byte's bit 7 (8%), 6 (16%) or 5 (50%) in place of
@@ -36,9 +36,9 @@
 @ and the display. Where the button task drops those buttons, a request does
 @ nothing too: when START/STOP does not drive the motor, in display mode 3, and
 @ in Platter Play, where they choose the scale. The turntable reports the range
-@ with notes 8 to 10. Its report of the speed uses notes 3 to 5 on the same
-@ channel, Note On 7F for 33 1/3 (also at 16 2/3), 45 or 78: played back to the
-@ turntable, that report sets the range.
+@ with the same notes (in 0x761C: Note On 7F for the range, velocity 0 for the
+@ one before), so that report played back to it changes nothing. Notes 3 to 5,
+@ its report of the speed, do nothing.
 @
 @ Torque and brake time, Control Change (Bx cc vv), each as the position of its
 @ dial from the left stop (0) to the right stop (127):
@@ -125,7 +125,13 @@
 @   together, 0.26 s on and 0.26 s off; but not in Platter Play, where the
 @   firmware lights the 45 LED alone for a bend up and the 33 LED alone for a
 @   bend down.
-@ The firmware's own speed report (notes 3 to 5) says 33 1/3.
+@ - The firmware's report of the speed (in 0x761C), a Note On of note 3 for
+@   33 1/3, 4 for 45 or 5 for 78 with velocity 7F, after the Note On with
+@   velocity 0 of the one before when the speed changes, sends note 3 with
+@   velocity 63 (3F). A change between 33 1/3 and 16 2/3 leaves the speed byte
+@   as it was, so the firmware sends nothing for it: the patch sends note 3's
+@   Note On with velocity 0, and the firmware's report then sends note 3 again
+@   with the new speed's velocity.
 @
 @ The speed buttons: as before, the two together select 78 when the setting
 @ lets them; and they select 16 2/3 when the speed was 78, and 78 again when it
@@ -160,8 +166,9 @@
 @ with the rest of its variables (.bss, 0x20000200-0x200012DF):
 @   SPEED (0x20000B91): bit 0 16 2/3; bit 1 the ramp's doubling; bits 2-3 the
 @     speed before the speed buttons went down, numbered as CC 88's quarters
-@     (0 16 2/3, 1 33 1/3, 2 45, 3 78); bits 6-7 the 33 and 45 LEDs as the
-@     firmware last set them (DISPLAY+0x2F bits 7 and 6).
+@     (0 16 2/3, 1 33 1/3, 2 45, 3 78); bit 4 the speed report's note 3 last
+@     went out with velocity 63, for 16 2/3; bits 6-7 the 33 and 45 LEDs as
+@     the firmware last set them (DISPLAY+0x2F bits 7 and 6).
 @   BLINK (0x20000BB3): bits 0-6 count the changes of bit 7 of the counter that
 @     the 8 kHz timer interrupt increments (0x20000BB8), every 16 ms; bit 7 is
 @     that bit as last seen.
@@ -182,6 +189,10 @@
 @   task, which report_task calls first.
 @ - 0x61DE, in the main loop: bl led_task in place of bl 0x48D8, the LED
 @   update, which led_task calls.
+@ - 0x7812 and 0x7840, in the firmware's report of the speed in 0x761C, which
+@   the main loop calls through 0x894C: bl speed_sync where it begins, in place
+@   of ldr r3, =PANEL; ldr r4, =PKT; and bl speed_note in place of bl 0x7530,
+@   which sends a Note On with velocity 7F, for note 3.
 @ - 0xB582, in 0xB44C: bl period_div in place of bl 0x2664, the division that
 @   gives the target period.
 @ - 0xC73C, in 0xC708: bl ramp_div in place of bl 0x2664, the division that
@@ -218,8 +229,9 @@
 
         .equ    PKT, 0x20000524         @ MIDI: +5 USB-MIDI header, +6 status, +7 note or controller, +8 velocity
                                         @ or value; +0xE bit 1 a host has connected; +0x11 bit 4 the two speed
-                                        @ buttons select 78; +0x54 deck 0-3; +0x1E9, +0x1EA the USB-MIDI output
-                                        @ queue's write and read index; +0x607 the torque's 0-127 value
+                                        @ buttons select 78; +0x14 bit 2 the speed report's note 3 is on; +0x54
+                                        @ deck 0-3; +0x1E9, +0x1EA the USB-MIDI output queue's write and read
+                                        @ index; +0x607 the torque's 0-127 value
         .equ    BEND_REPORT, PKT + 0x60C @ the pitch bend the firmware reports, 16 bits; +2 the one it last sent
         .equ    PANEL, 0x20000BC8       @ panel state, the base the firmware's code loads
         .equ    PANEL20, PANEL + 0x20   @ panel state + 0x20: +0 speed (bit 7 +/-8%, bit 6 +/-16%, bit 5 +/-50%,
@@ -251,6 +263,8 @@
         .equ    ADC_TASK, 0xB650 + 1    @ the ADC task,
         .equ    MIDI_OUT, 0x75F6 + 1    @ queues r0 = status << 8 | data 1 (the deck, 0-3, is added to the
                                         @ status), r1 = data 2 for USB MIDI,
+        .equ    NOTE_OFF, 0x748C + 1    @ the Note On with velocity 0 for entry r0 of the firmware's table of the
+                                        @ notes it has sent and not yet ended (PKT+0x16 + 2 * r0), if it holds one,
         .equ    SET_SPEED, 0xB44C + 1   @ the target speed, the motor's period and the display, from the speed
                                         @ byte and the pitch fader,
         .equ    SET_STROBE, 0xB890 + 1  @ the strobe's rate,
@@ -271,6 +285,13 @@
 
         .section .hook.61f2, "ax", %progbits
         bl      report_task             @ at 0x61F2, in the main loop, in place of: bl 0xB650 (the ADC task)
+
+        .section .hook.7812, "ax", %progbits
+        bl      speed_sync              @ at 0x7812, in 0x761C (the report of the speed), in place of:
+                                        @ ldr r3, [pc, #0xd4]; ldr r4, [pc, #0xd8]
+
+        .section .hook.7840, "ax", %progbits
+        bl      speed_note              @ at 0x7840, in 0x761C (note 3), in place of: bl 0x7530 (its Note On)
 
         .section .hook.8ea2, "ax", %progbits
         bl      midi_in                 @ at 0x8EA2, in place of: ldr r4, [pc, #0x208]; str r0, [sp, #4]
@@ -315,7 +336,7 @@
 
         .section .patch, "ax", %progbits
 
-@ The dispatcher's packet: notes 1 and 3 to 5, the four controllers and pitch
+@ The dispatcher's packet: notes 1 and 8 to 10, the four controllers and pitch
 @ bend.
         .global midi_in
         .type   midi_in, %function
@@ -348,7 +369,7 @@ midi_in:
 1:      ldrb    r0, [r4, #7]            @ the note
         cmp     r0, #1
         beq     start_stop
-        subs    r0, #3                  @ notes 3-5: the pitch fader's range, r0 0-2
+        subs    r0, #8                  @ notes 8-10: the pitch fader's range, r0 0-2
         cmp     r0, #2
         bhi     done
         cmp     r1, #0
@@ -706,7 +727,7 @@ speed_cc:
         .ltorg
         .size   speed_cc, . - speed_cc
 
-@ Notes 3 to 5: the pitch fader's range, r0 0 +/-8%, 1 +/-16%, 2 +/-50%, as the
+@ Notes 8 to 10: the pitch fader's range, r0 0 +/-8%, 1 +/-16%, 2 +/-50%, as the
 @ 8% and 16% buttons set it (0xC510-0xC574, 0xC5B2-0xC5F8). Keeps r4-r7.
         .type   pitch_range, %function
         .thumb_func
@@ -1031,5 +1052,74 @@ led_task:
         .p2align 2, 0
         .ltorg
         .size   led_task, . - led_task
+
+@ Where the firmware's report of the speed begins (0x7812, in 0x761C): when the
+@ speed byte says 33 1/3, and note 3 is on (PKT+0x14 bit 2) with the velocity
+@ of the other of 33 1/3 and 16 2/3 (SPEED bit 4 against bit 0), note 3's Note
+@ On with velocity 0, and bit 2 cleared, so that the report sends note 3 again
+@ just after, through speed_note. Then what the bl replaced: r3 = PANEL,
+@ r4 = PKT. Keeps r5-r7.
+        .type   speed_sync, %function
+        .thumb_func
+speed_sync:
+        push    {r0, lr}
+        ldr     r4, =PKT
+        ldr     r3, =PANEL20
+        ldrb    r0, [r3]
+        lsls    r0, r0, #28             @ the speed byte's bit 3: 33 1/3, or 16 2/3
+        bpl     1f
+        ldrb    r0, [r4, #0x14]
+        lsls    r0, r0, #29             @ bit 2: note 3 is on
+        bpl     1f
+        ldr     r1, =SPEED
+        ldrb    r1, [r1]
+        lsrs    r0, r1, #4
+        eors    r0, r1
+        lsls    r0, r0, #31             @ bit 4, as note 3 went out, against bit 0, 16 2/3 now
+        beq     1f
+        movs    r0, #0x0E               @ note 3's entry
+        ldr     r3, =NOTE_OFF
+        blx     r3
+        ldrb    r0, [r4, #0x14]
+        movs    r1, #4
+        bics    r0, r1
+        strb    r0, [r4, #0x14]
+1:      ldr     r3, =PANEL
+        pop     {r0, pc}
+        .size   speed_sync, . - speed_sync
+
+@ Note 3's Note On in the firmware's report of the speed (0x7840, in 0x761C),
+@ r0 = 0x9B03: with velocity 63 at 16 2/3, else with 7F as 0x7530 sends it;
+@ SPEED bit 4 says which. Returns what 0x7530 returns, the status with the deck
+@ and the note (0x9B03 + deck * 0x100), which the firmware keeps for the Note
+@ Off. Keeps r4-r7.
+        .type   speed_note, %function
+        .thumb_func
+speed_note:
+        push    {r4, lr}
+        movs    r4, r0
+        bl      speed_index             @ 0 at 16 2/3, else 1
+        ldr     r2, =SPEED
+        ldrb    r3, [r2]
+        movs    r1, #0x10
+        bics    r3, r1
+        movs    r1, #0x7F
+        cmp     r0, #0
+        bne     1f
+        adds    r3, #0x10               @ bit 4: note 3 goes out with velocity 63
+        movs    r1, #63
+1:      strb    r3, [r2]
+        movs    r0, r4
+        ldr     r3, =MIDI_OUT
+        blx     r3
+        ldr     r0, =PKT + 0x54
+        ldrb    r0, [r0]                @ the deck
+        lsls    r0, r0, #8
+        adds    r0, r0, r4
+        uxth    r0, r0
+        pop     {r4, pc}
+        .p2align 2, 0
+        .ltorg
+        .size   speed_note, . - speed_note
 @ The linker script follows the code with the checksum byte, which the build sets
 @ so that the image's bytes keep their sum of 0 mod 256.

@@ -32,6 +32,8 @@ set(HOOKS
   0x5cca fcf7cbfc   # bl 0x2664 (a Platter Play note's period), in 0x5c64
   0x61de fef77bfb   # bl 0x48d8 (the LED update), in the main loop
   0x61f2 05f02dfa   # bl 0xb650 (the ADC task), in the main loop
+  0x7812 354b364c   # ldr r3, [pc, #0xd4]; ldr r4, [pc, #0xd8], where 0x761c's report of the speed begins
+  0x7840 fff776fe   # bl 0x7530 (note 3's Note On), in 0x761c's report of the speed
   0x8ea2 824c0190   # ldr r4, [pc, #0x208]; str r0, [sp, #4], in the MIDI packet dispatcher
   0xb57a 2a4d211c   # ldr r5, [pc, #0xa8]; adds r1, r4, #0, in 0xb44c (the target speed in r4)
   0xb582 f7f76ff8   # bl 0x2664 (the target period), in 0xb44c

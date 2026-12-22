@@ -14,8 +14,8 @@ Where the patched image is to do with MIDI what the stock image does with the
 33 and 45 buttons, its step differs: the stock image's table has the press of
 the buttons in place of nothing, or a press that sets the same speed byte
 where the patched image selects 16 2/3 rpm, which is 33 1/3 with the motor's
-periods doubled. So too for the pitch fader's range, by notes 3 to 5 and the 8%
-and 16% buttons. Where the patched image takes the pitch from a MIDI pitch
+periods doubled. So too for the pitch fader's range, by notes 8 to 10 and the
+8% and 16% buttons. Where the patched image takes the pitch from a MIDI pitch
 bend, both images get the pitch fader's readings at a position that gives the
 same target speed, and the stock image's step calls 0xB44C after them, as the
 patched image does for the pitch bend.
@@ -45,7 +45,9 @@ Checked at every step, against the model:
     written down check its target speed and periods there.
 Where the button task, the LED update or another of the firmware's own
 functions runs, the model takes what it set from the stock image's trace, so
-that the patched image is checked against the stock one there.
+that the patched image is checked against the stock one there. For the
+firmware's reports (0x761C) it takes the packets the stock image queued, with
+note 3 of the report of the speed as the patched image sends it.
 For the patched image, many steps also carry values written down to expect.
 """
 import os
@@ -69,10 +71,12 @@ TORQUE, BRAKE, FADER_MINUS, FADER_PLUS = 0, 1, 2, 3  # the dials and the pitch f
 LED_CALL, PERIOD_DIV, RAMP_DIV, START_STOP_RAMP, NOTE_DIV = 0x61DE, 0xB582, 0xC73C, 0xC180, 0x5CCA
 SET_SPEED, RAMP = 0xB44D, 0xC709
 NOTE_PERIOD, PLATTER_BEND, PLATTER_BEND_END = 0x5C65, 0xBE35, 0xBDD5  # Platter Play: a note, a bend, its end
+REPORTS = 0x761D  # the firmware's reports of notes and controllers, from the main loop (through 0x894C)
 
 PKT, ADC, MOTION = 0x20000524, 0x20000448, 0x200004A4
 # The bytes the scenarios set directly, and the model's name for each.
-POKES = {PKT + 0x0E: 'usb', PKT + 0x10: 'p10', PKT + 0x11: 'p11', PKT + 0x1EA: 'qr', ADC + 0x2C: 'ramp',
+POKES = {PKT + 0x0E: 'usb', PKT + 0x10: 'p10', PKT + 0x11: 'p11', PKT + 0x54: 'deck', PKT + 0x1EA: 'qr',
+         ADC + 0x2C: 'ramp',
          ADC + 0x34: 'ap', 0x20000C04: 'ppn', 0x20000C16: 'count',
          ADC + 0x38: 'target', MOTION + 0x44: 'rp', MOTION + 0x48: 'pd', MOTION + 0x4C: 'rc', 0x20000BA0: 'startup',
          0x20000BB8: 'ticks', 0x20000BBB: 'ab', 0x20000BCA: 'p02', 0x20000BE8: 'sp', 0x20000BEA: 'e2',
@@ -150,7 +154,7 @@ def scenarios():
              (src, header, status, 88, value, held, event))
 
     def rng(number, want=None, note='', press=None, src=0, status=0x9B, header=ON, velocity=0x7F):
-        # notes 3 to 5 in the patched image; in the stock one, the press of the
+        # notes 8 to 10 in the patched image; in the stock one, the press of the
         # 8% and 16% buttons that sets the speed byte as it ends up, or none
         held, event = press or (0, 0)
         step('sendbt', (src, header, status, number, velocity, 0, 0), want, note,
@@ -912,47 +916,47 @@ def scenarios():
     call(PLATTER_BEND, 0, want={'pd': 54000})
     call(PLATTER_BEND_END, want={'pd': 54000})
 
-    # The pitch fader's range by notes 3 to 5, against the stock image's press
+    # The pitch fader's range by notes 8 to 10, against the stock image's press
     # of the 8% and 16% buttons, or of both for +/-50%.
-    reset(speed=0x88, note="notes 3-5: the pitch fader's range")
+    reset(speed=0x88, note="notes 8-10: the pitch fader's range")
     dial(FADER_PLUS, 510, {'tg': 104000, 'pd': 25961}, "the pitch fader's + half at 505 of 1010: +4%")
-    rng(4, {'sp': 0x48, 'tg': 108000, 'pd': 25000}, 'note 4: +/-16%, so +8%', PRESS16)
+    rng(9, {'sp': 0x48, 'tg': 108000, 'pd': 25000}, 'note 9: +/-16%, so +8%', PRESS16)
     poke('md', 5, note='the display showing the torque')
     poke('to', 150, 2)
-    rng(4, {'sp': 0x48, 'pd': 25000, 'md': 5}, 'the range already: nothing')
-    rng(5, {'sp': 0x28, 'tg': 125000, 'pd': 21600}, 'note 5: +/-50%, so +25%', PRESS50)
-    rng(3, {'sp': 0x88, 'tg': 104000, 'pd': 25961}, 'note 3: +/-8%', PRESS8)
-    rng(5, {'sp': 0x28, 'tg': 125000}, 'velocity 1', PRESS50, velocity=1)
-    rng(3, {'sp': 0x28}, 'velocity 0: nothing', velocity=0)
-    rng(3, {'sp': 0x28}, 'Note Off: nothing', status=0x8B, header=OFF, velocity=0x40)
+    rng(9, {'sp': 0x48, 'pd': 25000, 'md': 5}, 'the range already: nothing')
+    rng(10, {'sp': 0x28, 'tg': 125000, 'pd': 21600}, 'note 10: +/-50%, so +25%', PRESS50)
+    rng(8, {'sp': 0x88, 'tg': 104000, 'pd': 25961}, 'note 8: +/-8%', PRESS8)
+    rng(10, {'sp': 0x28, 'tg': 125000}, 'velocity 1', PRESS50, velocity=1)
+    rng(8, {'sp': 0x28}, 'velocity 0: nothing', velocity=0)
+    rng(8, {'sp': 0x28}, 'Note Off: nothing', status=0x8B, header=OFF, velocity=0x40)
     for status in (0x9A, 0x9C, 0x90, 0x8B, 0xBB, 0xEB):
-        rng(3, {'sp': 0x28}, f'status {status:02x}', status=status)
+        rng(8, {'sp': 0x28}, f'status {status:02x}', status=status)
     for header in (0x19, 0x29, 0x0B, 0x0E):
-        rng(3, {'sp': 0x28}, f'header {header:02x}', header=header)
-    for number in (0, 8, 9, 10, 11, 0x83, 0x84):
+        rng(8, {'sp': 0x28}, f'header {header:02x}', header=header)
+    for number in (0, 3, 4, 5, 7, 11, 0x88, 0x8A):  # 3 to 5: the turntable's report of the speed
         rng(number, {'sp': 0x28}, f'note 0x{number:02x}')
-    rng(4, {'sp': 0x48, 'tg': 108000}, 'source 1 (TT LINK)', PRESS16, src=1)
+    rng(9, {'sp': 0x48, 'tg': 108000}, 'source 1 (TT LINK)', PRESS16, src=1)
     seten(0x09, 'Platter Play: the 8% and 16% buttons choose the scale')
-    rng(3, {'sp': 0x48}, 'nothing')
+    rng(8, {'sp': 0x48}, 'nothing')
     seten(0x00, 'START/STOP does not drive the motor')
-    rng(3, {'sp': 0x48}, 'nothing')
+    rng(8, {'sp': 0x48}, 'nothing')
     seten(0x01)
     poke('md', 3, note='display mode 3')
-    rng(3, {'sp': 0x48}, 'nothing')
+    rng(8, {'sp': 0x48}, 'nothing')
     poke('md', 0)
-    rng(3, {'sp': 0x88, 'tg': 104000}, '+/-8% then', PRESS8)
-    reset(deck=1, speed=0x88, note='notes 3-5: deck 2, channel 13')
-    rng(5, {'sp': 0x88}, 'channel 12')
-    rng(5, {'sp': 0x28}, 'channel 13: +/-50%', PRESS50, status=0x9C)
-    reset(speed=0x98, note='notes 3-5 with the quartz lock')
+    rng(8, {'sp': 0x88, 'tg': 104000}, '+/-8% then', PRESS8)
+    reset(deck=1, speed=0x88, note='notes 8-10: deck 2, channel 13')
+    rng(10, {'sp': 0x88}, 'channel 12')
+    rng(10, {'sp': 0x28}, 'channel 13: +/-50%', PRESS50, status=0x9C)
+    reset(speed=0x98, note='notes 8-10 with the quartz lock')
     dial(FADER_PLUS, 510, {'tg': 100000, 'pd': 27000}, 'the quartz lock holds 0%')
-    rng(4, {'sp': 0x58, 'tg': 100000, 'pd': 27000}, '+/-16%', PRESS16)
-    reset(speed=0x88, note='notes 3-5 at 16 2/3')
+    rng(9, {'sp': 0x58, 'tg': 100000, 'pd': 27000}, '+/-16%', PRESS16)
+    reset(speed=0x88, note='notes 8-10 at 16 2/3')
     poke('p11', P11)
     speed(0, {'sp': 0x88, 'pd': 54000}, '16 2/3', PRESS33)
     dial(FADER_MINUS, 510, {'tg': 96000, 'pd': 56250}, '-4%')
-    rng(5, {'sp': 0x28, 'tg': 75000, 'pd': 72000}, '+/-50%: -25%, at 16 2/3', PRESS50)
-    rng(4, {'sp': 0x48, 'tg': 92000, 'pd': 58694}, '+/-16%', PRESS16)
+    rng(10, {'sp': 0x28, 'tg': 75000, 'pd': 72000}, '+/-50%: -25%, at 16 2/3', PRESS50)
+    rng(9, {'sp': 0x48, 'tg': 92000, 'pd': 58694}, '+/-16%', PRESS16)
 
     # Pitch by pitch bend, against the stock image's pitch fader at the position
     # that gives the same target speed: 0xB44C works out the motor's period, the
@@ -991,10 +995,10 @@ def scenarios():
          'Platter Play: the target, not the period')
     seten(0x01)
     bend(901, True, {'pb': 0xA385, 'pr': 0x2385, 'tg': 100880, 'pd': 26764})
-    rng(4, {'sp': 0x48, 'tg': 101760, 'pd': 26533, 'pb': 0xA385, 'pr': 0x2385}, 'note 4: the pitch bend at +/-16%',
+    rng(9, {'sp': 0x48, 'tg': 101760, 'pd': 26533, 'pb': 0xA385, 'pr': 0x2385}, 'note 9: the pitch bend at +/-16%',
         PRESS16)
-    rng(5, {'sp': 0x28, 'tg': 105500, 'pd': 25592, 'pr': 0x2385}, 'note 5: at +/-50%', PRESS50)
-    rng(3, {'sp': 0x88, 'tg': 100880, 'pd': 26764}, 'note 3: at +/-8%', PRESS8)
+    rng(10, {'sp': 0x28, 'tg': 105500, 'pd': 25592, 'pr': 0x2385}, 'note 10: at +/-50%', PRESS50)
+    rng(8, {'sp': 0x88, 'tg': 100880, 'pd': 26764}, 'note 8: at +/-8%', PRESS8)
     poke('p11', P11)
     speed(64, {'sp': 0x84, 'tg': 100880, 'pd': 19825, 'pr': 0x2385}, '45: the pitch bend stays', PRESS45)
     speed(0, {'sp': 0x88, 'tg': 100880, 'pd': 53528}, '16 2/3: its period doubled', PRESS33)
@@ -1026,6 +1030,46 @@ def scenarios():
     reset(deck=4, speed=0x88, note='pitch bend: no deck 5')
     for status in (0xEF, 0xEB):
         send(0, BEND, status, 0x7F, 0x7F, {'pb': 0}, f'status {status:02x}')
+
+    # The firmware's report of the speed (in 0x761C): a Note On of note 3, 4 or
+    # 5 with velocity 7F for 33 1/3, 45 or 78, after the Note On with velocity 0
+    # of the one before. The patched image sends note 3 with velocity 63 at
+    # 16 2/3, and again when the speed changes between 33 1/3 and 16 2/3, which
+    # leaves the speed byte as it was.
+    reset(speed=0x88, note="the firmware's report of the speed")
+    poke('usb', 0x2002, 2, note='a host has connected (PKT+0xE bits 1 and 13), for the reports')
+    poke('p10', 0x180, 2, note='the reports on')
+    call(REPORTS, want={'q': '099b037f,099b087f,099b0b7f', 's0': 0x00},
+         note='33 1/3: note 3 with 7F, then the range (note 8) and the quartz lock off (note 11)')
+    call(REPORTS, want={'q': '-'}, note='nothing changed: nothing')
+    poke('p11', P11)
+    speed(0, {'s0': 0x01, 'pd': 54000}, '16 2/3 by CC 88', PRESS33)
+    call(REPORTS, want={'q': '099b0300,099b033f', 's0': 0x11}, note='note 3 again, with 63')
+    call(REPORTS, want={'q': '-', 's0': 0x11}, note='nothing changed: nothing')
+    fresh()
+    speed(32, {'s0': 0x10, 'pd': 27000}, '33 1/3 by CC 88', PRESS33)
+    setmotor(1)
+    call(REPORTS, want={'q': '099b017f,099b0300,099b037f', 's0': 0x00},
+         note='note 3 again, with 7F, after note 1 for the platter, which the report sends first')
+    speed(64, {'sp': 0x84}, '45', PRESS45)
+    call(REPORTS, want={'q': '099b0300,099b047f'}, note="45: note 3's end, note 4")
+    fresh()
+    speed(0, {'sp': 0x88, 's0': 0x01}, '16 2/3 from 45, by the 33 button in the stock image', PRESS33)
+    call(REPORTS, want={'q': '099b0400,099b033f', 's0': 0x11}, note="note 4's end, note 3 with 63")
+    poke('p10', 0, 2, note='the reports off')
+    fresh()
+    speed(32, {'s0': 0x10}, '33 1/3', PRESS33)
+    call(REPORTS, want={'q': '-', 's0': 0x10}, note='nothing')
+    poke('p10', 0x180, 2, note='the reports on again')
+    call(REPORTS, want={'q': '099b0300,099b037f', 's0': 0x00}, note='note 3 again, with 7F')
+    fresh()
+    speed(0, {'s0': 0x01}, '16 2/3', PRESS33)
+    poke('deck', 1, note='deck 2 (PKT+0x54): the report sends everything again, on channel 13')
+    call(REPORTS, want={'q': '099c017f,099c033f,099c087f,099c0b7f', 's0': 0x11},
+         note='note 3 with 63 on channel 13, and no Note On with velocity 0 before it')
+    speed(64, {'sp': 0x84}, '45 on channel 13', PRESS45, status=0xBC)
+    call(REPORTS, want={'q': '099c0300,099c047f'},
+         note="note 3's end on channel 13, from what the patch returned for its Note On; note 4")
 
     # Mixed traffic, both sources, more than the 32-entry TT LINK ring holds.
     reset(note='mixed traffic')
@@ -1060,6 +1104,8 @@ class State:
         self.ap = self.pd = self.rp = self.rc = self.fr = self.sm = self.sc = 0
         self.m4 = self.m6 = self.dv = 0
         self.pb = self.pr = self.pe = self.p10 = self.ppn = self.count = 0
+        self.n3 = 0  # the firmware's report of the speed has note 3 on (PKT+0x14 bit 2)
+        self.rdeck = 0  # and the deck it last reported (PKT+0x381)
 
     def fields(self):
         return {'ev': self.event, 'mo': self.motor, 'en': self.enable, 'p0': self.pos[0], 'p1': self.pos[1],
@@ -1196,6 +1242,31 @@ def ramp_half(st):  # the ramp's: while the motor runs as the target's, else as 
     return half_now(st) if st.motor & 1 else st.s0 >> 1 & 1
 
 
+def speed_report(st, patched):
+    # 0x761C: what the stock image's trace queued; in the patched image, note
+    # 3 with velocity 63 at 16 2/3, after its Note On with velocity 0 where it
+    # went out with the other velocity while the reports are on; the reports
+    # of notes 1 and 2 go first
+    note3 = f'09{0x9B + st.deck:02x}03'
+    if st.deck != st.rdeck:  # a new deck: the firmware forgets the notes it sent, and sends them again
+        st.n3, st.rdeck = 0, st.deck
+    if patched:
+        if st.p10 & 0x180 and st.sp & 8 and st.n3 and (st.s0 >> 4 ^ st.s0) & 1:
+            k = 0
+            while k < len(st.queued) and st.queued[k][4:6] in ('01', '02'):
+                k += 1
+            st.queued[k:k] = [note3 + '00', note3 + '7f']
+            st.qw = (st.qw + 2) % 100
+        for j, p in enumerate(st.queued):
+            if p.startswith(note3) and p != note3 + '00':
+                slow = speed_index(st) == 0
+                st.queued[j] = note3 + ('3f' if slow else '7f')
+                st.s0 = st.s0 & ~0x10 | slow << 4
+    for p in st.queued:
+        if p.startswith(note3):
+            st.n3 = p != note3 + '00'
+
+
 def speed_index(st):  # CC 88's quarters
     if st.sp & 8:
         return 0 if st.s0 & 1 else 1
@@ -1274,7 +1345,7 @@ def patched_send(st, src, p):
         st.pos[i] = 5 + (min(data2, 127) * 1010 + 126) // 127
         HANDLERS[i](st)
         return
-    if header not in (ON, OFF) or data1 != 1:  # notes 3 to 5: the speed byte and the rest are the stock press's
+    if header not in (ON, OFF) or data1 != 1:  # notes 8 to 10: the speed byte and the rest are the stock press's
         return
     if not st.enable & 1:
         return
@@ -1378,6 +1449,8 @@ def expected(steps, image, stock, own, drive):
                 st.fr = own[i]['fr']
             adopt(st, t, ADOPTED, stock[i - 1])
             adopt(st, t, ALWAYS_ADOPTED)
+            if fn == REPORTS:
+                speed_report(st, patched)
             if fn == LED_CALL | 0x10000:
                 if patched:
                     led_update(st, t)
