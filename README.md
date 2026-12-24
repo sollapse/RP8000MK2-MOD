@@ -12,7 +12,8 @@ firmware is at your own risk.
 
 Every message is on the deck's channel, the one the Platter Play manual gives
 an external MIDI device: 12 for deck 1, 13 for deck 2, 14 for deck 3 and 15 for
-deck 4. Messages work from the computer's USB port and through TT LINK alike.
+deck 4. Only the note for Platter Play, at the end of this section, has other
+channels. Messages work from the computer's USB port and through TT LINK alike.
 
 What the turntable takes:
 
@@ -55,6 +56,20 @@ What it sends:
   turned quickly reports its latest value rather than every step.
 - Played back to the turntable, its own messages ask for what it already has
   and change nothing, so echoing them cannot start a loop.
+
+The stock firmware already turns Platter Play on and off by MIDI, so the patch
+adds nothing for it. This is note 127, on channel 6 for deck 1, 7 for deck 2, 8
+for deck 3 and 9 for deck 4:
+
+| MIDI message            | Sent to the turntable  | Sent by the turntable    |
+|-------------------------|------------------------|--------------------------|
+| Note On, velocity 1-127 | Turns Platter Play on  | Platter Play has started |
+| Note On, velocity 0     | Turns Platter Play off | Platter Play has ended   |
+
+- To turn it off, send Note On with velocity 0. The firmware ignores a Note Off
+  message for this note.
+- The turntable sends the note whether the buttons or MIDI start or end Platter
+  Play, with velocity 127 for the start.
 
 ## Using the controls
 
