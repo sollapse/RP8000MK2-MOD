@@ -1,9 +1,9 @@
 # The emulator test: QEMU's mps2-an385 (a Cortex-M3) runs firmware code from
 # the stock and from the patched image under a test harness (harness.c,
 # harness_asm.S): the MIDI packet dispatcher, the dials' filter and handlers,
-# the button task, the LED update, the main loop's call at 0x61F2 and the
-# functions the other hooks are in, with stand-ins for the ADC task and the
-# strobe's timer.
+# the button task, the LED update, the refresh of the pads, the main loop's call
+# at 0x61F2 and the functions the other hooks are in, with stand-ins for the ADC
+# task and the strobe's timer.
 # run_tests.py checks every step against a model of each firmware. It needs
 # Python 3 and qemu-system-arm (QEMU_SYSTEM_ARM).
 find_package(Python3 COMPONENTS Interpreter)

@@ -3,7 +3,8 @@
 A patch for firmware 1.13 of the Reloop RP-8000 MK2 turntable. It lets MIDI
 start and stop the platter and set the torque, the brake time, the speed, the
 pitch fader's range and the pitch; the turntable reports these back over MIDI.
-It also adds a fourth speed, 16⅔ rpm.
+It also adds a fourth speed, 16⅔ rpm, and a SysEx message that sets a pad's
+color from its red, green and blue.
 
 This project is not affiliated with or endorsed by Reloop. Installing modified
 firmware is at your own risk.
@@ -12,8 +13,8 @@ firmware is at your own risk.
 
 Every message is on the deck's channel, the one the Platter Play manual gives
 an external MIDI device: 12 for deck 1, 13 for deck 2, 14 for deck 3 and 15 for
-deck 4. Only the note for Platter Play, at the end of this section, has other
-channels. Messages work from the computer's USB port and through TT LINK alike.
+deck 4. Only Platter Play and the pads' colors, at the end of this section,
+differ. Messages work from the computer's USB port and through TT LINK alike.
 
 What the turntable takes:
 
@@ -48,18 +49,22 @@ What it sends:
   velocity 0, then the new note. Between 33⅓ and 16⅔ that is note 3 both
   times, with the new velocity.
 - The turntable sends CC 85, 86 or 88 when the value changes, whether by the
-  dial, the buttons or MIDI. It sends all three when a computer first connects
-  after power-on and after CC 87. After plugging the USB cable in again, or
-  after changing the deck number, send CC 87 to have them sent. CC 87 also has
-  the turntable send its pitch bend again.
+  dial, the buttons or MIDI. It sends all three when a computer connects and
+  after CC 87. Send CC 87 after changing the deck number, or if they do not
+  arrive after you plug the USB cable in again. CC 87 also has the turntable
+  send its pitch bend again.
 - A report waits until the messages already queued have gone out, so a dial
   turned quickly reports its latest value rather than every step.
 - Played back to the turntable, its own messages ask for what it already has
   and change nothing, so echoing them cannot start a loop.
 
-The stock firmware already turns Platter Play on and off by MIDI, so the patch
-adds nothing for it. This is note 127, on channel 6 for deck 1, 7 for deck 2, 8
-for deck 3 and 9 for deck 4:
+The stock firmware already takes notes for Platter Play and for the pads'
+colors, on channel 6 for deck 1, 7 for deck 2, 8 for deck 3 and 9 for deck 4.
+For the colors the patch adds a SysEx message.
+
+### Platter Play
+
+This is note 127:
 
 | MIDI message            | Sent to the turntable  | Sent by the turntable    |
 |-------------------------|------------------------|--------------------------|
@@ -70,6 +75,78 @@ for deck 3 and 9 for deck 4:
   message for this note.
 - The turntable sends the note whether the buttons or MIDI start or end Platter
   Play, with velocity 127 for the start.
+
+### Pad colors
+
+Each pad has a note for its color in each pad mode (in brackets, the notes in
+hex):
+
+| Pad mode                              | Pads 1-8                  | Pads 1-8 while SHIFT is held                                       |
+|---------------------------------------|---------------------------|--------------------------------------------------------------------|
+| CUE or SAMPLER, first or second layer | Notes 20-27 (`14`-`1B`)   | Notes 28-35 (`1C`-`23`)                                            |
+| LOOP, any layer                       | Notes 20-27 (`14`-`1B`)   | Notes 40, 41, 30-33, 42 and 43 (`28`, `29`, `1E`-`21`, `2A`, `2B`) |
+| USER, selected with SHIFT + CUE       | Notes 93-100 (`5D`-`64`)  | Notes 101-108 (`65`-`6C`)                                          |
+| USER, selected with SHIFT + SAMPLER   | Notes 109-116 (`6D`-`74`) | Notes 117-124 (`75`-`7C`)                                          |
+
+Two messages set the color: a SysEx message with a value each for red, green
+and blue, or a Note On whose velocity mixes them, as in the stock firmware. The
+last one sent counts.
+
+The SysEx message is these nine bytes, in hex:
+
+```text
+F0 7D 01 <deck> <note> <red> <green> <blue> F7
+```
+
+- The deck is `01` to `04`; the message has no channel.
+- Red, green and blue go from `00` (0, off) to `7F` (127, full). The pads have
+  32 levels of each, so a color changes with every fourth value: 0 to 3 are
+  off, 4 to 7 the lowest level and 124 to 127 full.
+- `F0 7D 01 01 14 7F 28 00 F7`, for example, makes pad 1 of deck 1 orange: red
+  127, green 40 and blue 0.
+- The turntable ignores a message of another length, or with another deck or
+  note.
+
+The velocity of a Note On has four levels of each color: 0 is off, 1 about a
+third, 2 about two thirds and 3 full.
+
+```text
+velocity = 16 × red + 4 × green + blue
+```
+
+For orange, for example, mix full red with a little green: red 3, green 1 and
+blue 0 give 16 × 3 + 4 × 1 + 0 = 52. Note On, channel 6, note 20, velocity 52
+(`95 14 34` in hex) then makes pad 1 of deck 1 orange. Some other mixes, with
+the same colors for the SysEx message, where `28`, `50` and `7F` give levels 1,
+2 and 3:
+
+| Color  | Red | Green | Blue | Velocity | SysEx red, green, blue |
+|--------|-----|-------|------|----------|------------------------|
+| Red    | 3   | 0     | 0    | 48       | `7F 00 00`             |
+| Yellow | 3   | 3     | 0    | 60       | `7F 7F 00`             |
+| Green  | 0   | 3     | 0    | 12       | `00 7F 00`             |
+| Cyan   | 0   | 3     | 3    | 15       | `00 7F 7F`             |
+| Blue   | 0   | 0     | 3    | 3        | `00 00 7F`             |
+| Purple | 2   | 0     | 3    | 35       | `50 00 7F`             |
+| Pink   | 3   | 1     | 2    | 54       | `7F 28 50`             |
+| White  | 3   | 3     | 3    | 63       | `7F 7F 7F`             |
+
+- Add 64 to the velocity for the same color at about a tenth of the brightness:
+  116 is a dim orange.
+- Velocity 0 turns the pad off. The firmware ignores a Note Off message for
+  these notes.
+- In the USER modes three velocities differ: 52 gives the dim orange, 116 a dim
+  white and 127 the full orange.
+
+For both messages:
+
+- The pads show these colors while a computer is connected and Platter Play is
+  off. DJ software that sets the pads' colors itself, as Serato DJ Pro does,
+  overwrites them.
+- The LED brightness set in the turntable's LED CHECK applies, except to
+  velocities 64-127.
+- The colors are not stored: send them again after switching the turntable off
+  or disconnecting the computer.
 
 ## Using the controls
 
@@ -156,8 +233,8 @@ When a request does nothing:
 
 - The stock update file `RP8000mk2v113.bin` from Reloop, SHA-256
   `358140aa448d8f6bee4414fd455dd46b3107d282bb073d7455a4aa6ca4dbcd4a`. It is not
-  part of this repository. The build overwrites 76 of its bytes and adds the
-  patch, 1509 bytes, in flash that the stock file leaves erased.
+  part of this repository. The build overwrites 80 of its bytes and adds the
+  patch, 1709 bytes, in flash that the stock file leaves erased.
 - CMake 3.20 or later (3.21 for the presets), and Ninja or Make.
 - One Arm toolchain:
   - GNU: `arm-none-eabi-gcc` and its binutils, such as the `gcc-arm-none-eabi`
@@ -211,7 +288,7 @@ Cortex-M0+.
 
 - The stock file's SHA-256.
 - That each hook replaces the code it was written for: the 4 bytes of the
-  firmware's code at each of the seventeen calls, and the two words of its
+  firmware's code at each of the eighteen calls, and the two words of its
   table, listed in `cmake/update_file.cmake`.
 - That the patch lies in erased flash within the range the update programs,
   0x4000-0x12FFF.
@@ -234,17 +311,18 @@ range as the stock file, so to go back, install the stock file the same way.
 ## How it works
 
 `src/midi_mod.s` is the patch, at 0x10C00 in flash that the stock file leaves
-erased. The firmware reaches it through seventeen `bl` instructions, each
+erased. The firmware reaches it through eighteen `bl` instructions, each
 written over 4 bytes of its code, and through two entries of one of its
 tables. The patch keeps its state in seven bytes of RAM that the firmware never
-uses.
+uses, and part of the pads' colors in rows of the firmware's color table that
+it only clears.
 
 MIDI input:
 
 - The hook at 0x8EA2, in the firmware's MIDI packet dispatcher, replaces two
   instructions and calls `midi_in`, which runs them first. `midi_in` then looks
   for notes 1 and 8 to 10, Control Changes 85 to 88 and pitch bend on the
-  deck's channel.
+  deck's channel, and for the last packet of the SysEx message.
 - Note 1: when the platter is in the other state, it sets the panel's
   START/STOP press event, so the firmware's button task starts or stops the
   motor as it does for the button.
@@ -266,6 +344,20 @@ MIDI input:
   for the pitch fader's two halves, point to `fader_moved`, which ends the
   pitch bend when the fader moves and then calls 0xB44C, as the firmware's
   handlers do.
+- SysEx message: the firmware has collected its first six bytes by the time its
+  last packet comes. `midi_in` checks them and stores the color, five bits each
+  of red, green and blue, in two bytes. The first takes the place where the
+  firmware keeps the velocity of the pad's Note On, and has bit 7 set, which no
+  velocity has; the second goes 64 bytes further on, into one of the rows that
+  the firmware only clears.
+
+Pad colors:
+
+- The firmware works out one pad's levels of red, green and blue at a time from
+  its velocity (0x5FD8). The hook at 0x604A, where it reads the velocity, calls
+  `pad_color`. For a color of the SysEx message, `pad_color` sets the pad's
+  levels itself, 0 to 31 at the brightness set in the LED CHECK; a level that
+  is not 0 stays at least 1. For a velocity the firmware goes on as before.
 
 Reports:
 
@@ -322,15 +414,15 @@ The other files:
 `test/` runs the firmware's own code, from the stock and from the patched
 image, on QEMU's `mps2-an385` machine: the MIDI packet dispatcher, the filter
 and handlers of the dials and of the pitch fader, the button task, the LED
-update, the main loop's call at 0x61F2, and the functions the other hooks are
-in. That board's Cortex-M3 runs the Cortex-M0+ code of the turntable's
-microcontroller. It has neither an ADC nor the strobe's timer, so in both
-images one stand-in takes the ADC task's place and only counts its calls, and
-another takes the strobe timer's.
+update, the refresh of the pads, the main loop's call at 0x61F2, and the
+functions the other hooks are in. That board's Cortex-M3 runs the Cortex-M0+
+code of the turntable's microcontroller. It has neither an ADC nor the strobe's
+timer, so in both images one stand-in takes the ADC task's place and only
+counts its calls, and another takes the strobe timer's.
 
 A small harness (`harness.c`, `harness_asm.S`), built with the same toolchain,
-feeds the firmware 572 USB-MIDI packets, button presses, dial and fader
-readings and main loop calls in 1521 steps, and reports the firmware's state
+feeds the firmware 1948 USB-MIDI packets, button presses, dial and fader
+readings and main loop calls in 2226 steps, and reports the firmware's state
 after each. Where the patched firmware does by MIDI what the stock firmware
 does with the 33 and 45 buttons or the 8% and 16% buttons, the stock firmware
 gets the press of the buttons. Where the patched firmware takes the pitch from
@@ -360,14 +452,20 @@ same target speed, and the stock firmware works out the speed from them.
   over and the startup timer; and, in the patched firmware alone, the value
   in each direction at ±8% that rounds down from just under half a step,
   whose target speed the fader cannot give;
+- the pads' colors by the SysEx message, and what the firmware then sends to
+  the pads: every value of each color, every note on all four decks and in
+  every pad mode, with and without SHIFT, every setting of the brightness, the
+  message and Note On replacing each other, other packets between the message's
+  own, and the colors cleared when the computer disconnects;
 - the reports: none before a computer connects, all three when it connects and
   after CC 87, each one when it changes, none while the output queue is busy,
   and the queue wrapping round;
 - the firmware's report of the speed: note 3's velocity at 33⅓ and 16⅔, and
   note 3 sent again between them, after note 1, with the reports off and on
   again, and on another deck;
-- what has to be ignored: other channels, notes, controllers, message types
-  and USB-MIDI cables, and pitch bends equal to the one the turntable reports;
+- what has to be ignored: other channels, notes, controllers, message types,
+  SysEx messages and USB-MIDI cables, and pitch bends equal to the one the
+  turntable reports;
 - requests while START/STOP does not drive the motor;
 - registers the patch has to preserve;
 - the rest of the patched firmware's RAM, which has to match the stock

@@ -1,16 +1,18 @@
 @ MIDI control for the Reloop RP-8000 MK2 firmware 1.13 (Kinetis KL2x,
 @ Cortex-M0+, flash at 0): START/STOP by note 1; the pitch fader's range by
 @ notes 8 to 10; torque, brake time and speed by Control Change, which the
-@ turntable also reports; the pitch by pitch bend; and a fourth speed, 16 2/3
-@ rpm, by MIDI and by the speed buttons, which Platter Play keeps.
+@ turntable also reports; the pitch by pitch bend; a fourth speed, 16 2/3 rpm,
+@ by MIDI and by the speed buttons, which Platter Play keeps; and the pads'
+@ colors in red, green and blue by a SysEx message.
 @
-@ Every message is on the deck's external control channel: the channel the
-@ Platter Play manual gives an external MIDI device for the deck, 12 for deck 1,
-@ 13 for deck 2, 14 for deck 3, 15 for deck 4 (status low nibble 0xB + deck).
-@ Like the firmware's own external controls on that channel (notes 0x02, 0x06,
-@ 0x07, 0x0C, 0x0D, 0x0E), messages count from the computer's USB port and from
-@ TT LINK alike, as cable-0 USB-MIDI packets. The firmware ignores notes 1, 8,
-@ 9 and 10, every Control Change and pitch bend there, so nothing else answers
+@ Every message but the pads' SysEx message, which names its deck, is on the
+@ deck's external control channel: the channel the Platter Play manual gives an
+@ external MIDI device for the deck, 12 for deck 1, 13 for deck 2, 14 for deck
+@ 3, 15 for deck 4 (status low nibble 0xB + deck). Like the firmware's own
+@ external controls on that channel (notes 0x02, 0x06, 0x07, 0x0C, 0x0D, 0x0E),
+@ messages count from the computer's USB port and from TT LINK alike, as cable-0
+@ USB-MIDI packets. The firmware ignores notes 1, 8, 9 and 10, every Control
+@ Change and pitch bend there, and the SysEx message, so nothing else answers
 @ them; it still forwards them to TT LINK as before.
 @
 @ START/STOP, note 1: the note the firmware sends for START/STOP.
@@ -92,6 +94,30 @@
 @ every reading while the power-on countdown (0x20000BA0) runs, which ends
 @ nothing.
 @
+@ The pads' colors, the SysEx message F0 7D 01 dd nn rr gg bb F7:
+@   dd the deck, 1-4; nn the pad's note, 20 to 35, 40 to 43 or 93 to 124;
+@   rr, gg and bb red, green and blue, 0-127.
+@ A message with another deck or note, or a data byte above 127, does nothing.
+@ 7D is the manufacturer ID for non-commercial use, and 01 says which message.
+@ It comes in three packets: 04 F0 7D 01, 04 dd nn rr and 07 gg bb F7. The
+@ firmware collects a SysEx message at SYSEX, which holds its first six bytes
+@ when the third packet comes; its parser (0x80E0) acts on its own messages (F0
+@ 08), Serato's and the identity request only.
+@ The notes are the ones by which the firmware sets a pad's color, a Note On on
+@ channel 6 for deck 1 to 9 for deck 4 with the color as the velocity: it keeps
+@ the velocity in the deck's part of COLORS, at the note's place, and works out
+@ the pad's levels of red, green and blue, 0-31, from it (0x5FD8, one pad at a
+@ time): below 64, two bits for each, the levels 0, 10, 20 and 31. The message
+@ gives each its value's five high bits as the level. The patch stores them at
+@ the note's place too: 0x80 + the seven high bits there, which no velocity is,
+@ and the eight low bits 64 bytes further on, in rows that the firmware clears
+@ with the others and never reads. So the later of a Note On and a message for a
+@ note counts, and the firmware's clearing of the colors, at power-on and on the
+@ USB driver's 0x30 packet with 1, clears both. It stores the colors of all four
+@ decks and shows its own deck's, in every pad mode. The brightness that the LED
+@ CHECK sets, 0 (full) to 8, takes that many tenths off each level, as off a
+@ velocity's below 64, but the patch leaves at least 1 of a level above 0.
+@
 @ 16 2/3 rpm is half of 33 1/3: the speed byte says 33 1/3 and bit 0 of the
 @ patch's SPEED byte halves it. Every motor period the firmware sets is a
 @ constant for the speed divided by a speed in units of 1/100000 or 1/10000 of
@@ -144,26 +170,27 @@
 @ the value its handler sets for the firmware's CC 0 (PKT+0x607); the brake's is
 @ worked out from the dial's reading, as the value its handler sets for the
 @ firmware's CC 1 (PKT+0x609) is 0 when the dial last moved while the platter
-@ ran. All three go out when a host first connects to its USB MIDI port and
-@ after CC 87, and each one whenever it changes, by the dial, the buttons or
-@ MIDI. Like the firmware's own CC 0 and CC 1, a report waits until the USB-MIDI
-@ output queue is empty, so a dial turned quickly reports its latest value
-@ rather than every step. A message that changes nothing sends nothing, so the
-@ turntable's reports played back to it cannot start a loop. The values last
-@ reported are kept in ADC+0x26, ADC+0x27 and SPEED_REPORTED, bytes the
-@ firmware never uses; 0xFF there, which no value is, means none. Until a host
-@ connects (PKT+0xE bit 1, which the dispatcher sets on the USB driver's 0x30
-@ packet with 2), the firmware drops what is queued, and the report task keeps
-@ all three at 0xFF. Only the firmware's initialization clears that bit, so
-@ when a host connects again before the turntable is switched off, CC 87 asks
-@ for all three. CC 87 also has the firmware send its pitch bend again, as it
-@ does when the deck changes: the value last sent (PKT+0x60E) is made to differ
-@ from the one to send (PKT+0x60C). The firmware sends it, as its other
+@ ran. All three go out when a host connects to its USB MIDI port and after CC
+@ 87, and each one whenever it changes, by the dial, the buttons or MIDI. Like
+@ the firmware's own CC 0 and CC 1, a report waits until the USB-MIDI output
+@ queue is empty, so a dial turned quickly reports its latest value rather than
+@ every step. A message that changes nothing sends nothing, so the turntable's
+@ reports played back to it cannot start a loop. The values last reported are
+@ kept in ADC+0x26, ADC+0x27 and SPEED_REPORTED, bytes the firmware never uses;
+@ 0xFF there, which no value is, means none. Until a host connects (PKT+0xE bit
+@ 1, which the dispatcher sets on the USB driver's 0x30 packet with 2), the
+@ firmware drops what is queued, and the report task keeps all three at 0xFF.
+@ The 0x30 packet with 1 clears that bit, so all three go out again at the next
+@ connection; 30 01 00 02, on which the driver starts again, does not, and then
+@ CC 87 asks for them. CC 87 also has the firmware send its pitch bend again, as
+@ it does when the deck changes: the value last sent (PKT+0x60E) is made to
+@ differ from the one to send (PKT+0x60C). The firmware sends it, as its other
 @ reports, only while PKT+0x10 & 0x180 enables them, and not in Platter Play.
 @
 @ The patch's state is kept in bytes the firmware never uses, three of padding
-@ between its variables and two of its ADC task's, which its startup clears
-@ with the rest of its variables (.bss, 0x20000200-0x200012DF):
+@ between its variables, two of its ADC task's and 64 of each deck's part of
+@ COLORS, which its startup clears with the rest of its variables (.bss,
+@ 0x20000200-0x200012DF):
 @   SPEED (0x20000B91): bit 0 16 2/3; bit 1 the ramp's doubling; bits 2-3 the
 @     speed before the speed buttons went down, numbered as CC 88's quarters
 @     (0 16 2/3, 1 33 1/3, 2 45, 3 78); bit 4 the speed report's note 3 last
@@ -175,6 +202,8 @@
 @   SPEED_REPORTED (0x20000BBF): the CC 88 value last reported.
 @   PITCH_BEND (ADC+0x2A, 16 bits): bit 15 a MIDI pitch bend is in effect,
 @     bits 0-13 its value.
+@   COLORS (PKT+0x382): 64 bytes after the start of each deck's 160, the 64
+@     low bytes of the colors of its pads.
 @
 @ Hooks, each a bl in place of 4 bytes of the firmware's code but the last, two
 @ words of a table:
@@ -193,6 +222,8 @@
 @   the main loop calls through 0x894C: bl speed_sync where it begins, in place
 @   of ldr r3, =PANEL; ldr r4, =PKT; and bl speed_note in place of bl 0x7530,
 @   which sends a Note On with velocity 7F, for note 3.
+@ - 0x604A, in 0x5FD8, the refresh of a pad, which 0x761C calls: bl pad_color in
+@   place of ldrb r7, [r2, #2], the velocity, and ldr r4, =DISPLAY.
 @ - 0xB582, in 0xB44C: bl period_div in place of bl 0x2664, the division that
 @   gives the target period.
 @ - 0xC73C, in 0xC708: bl ramp_div in place of bl 0x2664, the division that
@@ -233,6 +264,10 @@
                                         @ deck 0-3; +0x1E9, +0x1EA the USB-MIDI output queue's write and read
                                         @ index; +0x607 the torque's 0-127 value
         .equ    BEND_REPORT, PKT + 0x60C @ the pitch bend the firmware reports, 16 bits; +2 the one it last sent
+        .equ    COLORS, PKT + 0x382     @ the pads' colors: 160 bytes for each deck, ten rows of 16, of which the
+                                        @ firmware only clears the last six; rows 0-3 hold velocities, or the
+                                        @ patch's colors, whose other byte is four rows, 64 bytes, further on
+        .equ    SYSEX, PKT + 0x618      @ the SysEx message coming in: how many bytes, then the bytes, 21 at most
         .equ    PANEL, 0x20000BC8       @ panel state, the base the firmware's code loads
         .equ    PANEL20, PANEL + 0x20   @ panel state + 0x20: +0 speed (bit 7 +/-8%, bit 6 +/-16%, bit 5 +/-50%,
                                         @ bit 4 the quartz lock, bit 3 33 1/3, bit 2 45, bit 1 78),
@@ -253,6 +288,8 @@
         .equ    TICKS, 0x20000BB8       @ incremented by the 8 kHz timer interrupt
         .equ    SPEED_KEYS, 0x20000BA8  @ two bytes the speed buttons clear
         .equ    MOTION, 0x200004A4      @ the motor's: +0 bit 5 cleared by the speed buttons, +0x48 its target period
+        .equ    DISPLAY, 0x20000C1C     @ the LEDs' state: +2 to +4 pad 1's levels of red, green and blue, and those
+                                        @ of the next pads every 4 bytes; +0x46 the pads' brightness, 0 (full) to 8
         .equ    LEDS, 0x20000C4B        @ DISPLAY+0x2F: the LEDs, bit 7 33, bit 6 45 (both 78), bit 1 Pitch Reset
         .equ    MODE, 0x20000C4D        @ DISPLAY+0x31: the display mode (6 the brake time)
         .equ    MODE_TIME, 0x20000C52   @ DISPLAY+0x36: its time, 16 bits
@@ -279,6 +316,10 @@
         .section .hook.5cca, "ax", %progbits
         bl      period_div              @ at 0x5CCA, in 0x5C64 (a Platter Play note), in place of: bl 0x2664 (its
                                         @ period)
+
+        .section .hook.604a, "ax", %progbits
+        bl      pad_color               @ at 0x604A, in 0x5FD8 (the refresh of a pad), in place of:
+                                        @ ldrb r7, [r2, #2]; ldr r4, [pc, #0x88]
 
         .section .hook.61de, "ax", %progbits
         bl      led_task                @ at 0x61DE, in the main loop, in place of: bl 0x48D8 (the LED update)
@@ -336,21 +377,23 @@
 
         .section .patch, "ax", %progbits
 
-@ The dispatcher's packet: notes 1 and 8 to 10, the four controllers and pitch
-@ bend.
+@ The dispatcher's packet: notes 1 and 8 to 10, the four controllers, pitch
+@ bend and the pads' SysEx message.
         .global midi_in
         .type   midi_in, %function
         .thumb_func
 midi_in:
         ldr     r4, =PKT                @ the two instructions the bl replaced
         str     r0, [sp, #4]
+        ldrb    r1, [r4, #5]            @ USB-MIDI header, cable 0: 0x08 Note Off, 0x09 Note On, 0x0B Control
+        cmp     r1, #0x07               @ Change, 0x0E pitch bend, 0x07 the last three bytes of a SysEx message
+        beq     pad_sysex
         movs    r3, #0x54
         ldrb    r3, [r4, r3]            @ deck 0-3
         cmp     r3, #3
         bhi     done
-        ldrb    r1, [r4, #5]            @ USB-MIDI header, cable 0: 0x08 Note Off, 0x09 Note On, 0x0B Control
-        lsls    r2, r1, #4              @ Change, 0x0E pitch bend; the status on channel 12 + deck: the header
-        adds    r3, #0x0B               @ in the high nibble, 0xB + deck in the low one
+        lsls    r2, r1, #4              @ the status on channel 12 + deck: the header in the high nibble,
+        adds    r3, #0x0B               @ 0xB + deck in the low one
         adds    r3, r3, r2
         ldrb    r2, [r4, #6]
         cmp     r2, r3
@@ -392,6 +435,62 @@ start_stop:
         orrs    r2, r1
         strb    r2, [r3, #9]            @ press event bit 0 = r1
 done:   bx      lr
+
+pad_sysex:                              @ the packet: green, blue, F7
+        ldrb    r0, [r4, #8]
+        cmp     r0, #0xF7
+        bne     done
+        ldr     r2, =SYSEX
+        ldr     r0, [r2]
+        ldr     r1, =0x017DF006         @ after six bytes: F0 7D 01, the deck, the note, red
+        cmp     r0, r1
+        bne     done
+        ldrb    r3, [r2, #4]            @ the deck, 1-4
+        subs    r3, #1
+        cmp     r3, #3
+        bhi     done
+        ldrb    r0, [r2, #5]            @ the note, as its place in the deck's colors, r0:
+        subs    r0, #20
+        cmp     r0, #15
+        bls     3f                      @ 20-35: 0-15
+        subs    r0, #73
+        cmp     r0, #31
+        bls     2f                      @ 93-124: 32-63
+        adds    r0, #53
+        cmp     r0, #3
+        bhi     done
+        cmp     r0, #2
+        blo     1f                      @ 40, 41: 24, 25
+        adds    r0, #4                  @ 42, 43: 30, 31
+1:      subs    r0, #8
+2:      adds    r0, #32
+3:      push    {r4, r5, lr}
+        ldrb    r1, [r2, #6]            @ red
+        ldrb    r2, [r4, #6]            @ green
+        ldrb    r4, [r4, #7]            @ blue
+        movs    r5, r1
+        orrs    r5, r2
+        orrs    r5, r4
+        cmp     r5, #127
+        bhi     4f                      @ a byte above 127: no SysEx data
+        movs    r5, #160
+        muls    r3, r5, r3
+        adds    r3, r3, r0
+        ldr     r5, =COLORS
+        adds    r3, r3, r5              @ the pad's color
+        movs    r5, #0x7C
+        ands    r1, r5
+        lsrs    r5, r2, #5
+        orrs    r1, r5
+        adds    r1, #0x80               @ bit 7, as in no velocity; red's five high bits; green's two highest
+        strb    r1, [r3]
+        lsrs    r2, r2, #2
+        lsls    r2, r2, #5
+        lsrs    r4, r4, #2
+        orrs    r2, r4                  @ green's next three; blue's five high bits
+        adds    r3, #64
+        strb    r2, [r3]
+4:      pop     {r4, r5, pc}
 
 pitch_bend:
         ldrb    r0, [r4, #8]            @ the value's high 7 bits
@@ -1052,6 +1151,54 @@ led_task:
         .p2align 2, 0
         .ltorg
         .size   led_task, . - led_task
+
+@ The refresh of a pad (0x5FD8), where it reads the pad's color, r2 + 2: r7 =
+@ the velocity there and r4 = DISPLAY, the two instructions the bl replaced; r1
+@ is the pad, 0-7, and the refresh goes on with it and r3. With one of the
+@ patch's colors there, this gives the pad its levels and returns from the
+@ refresh: each level times 10 - the pads' brightness, divided by 10, but at
+@ least 1 unless it is 0, and with bit 7, as a level that 0x55E8 is to send to
+@ the pads as it is.
+        .global pad_color
+        .type   pad_color, %function
+        .thumb_func
+pad_color:
+        ldrb    r7, [r2, #2]
+        ldr     r4, =DISPLAY
+        cmp     r7, #127
+        bhi     1f
+        bx      lr                      @ a velocity
+1:      adds    r2, #2 + 64
+        ldrb    r2, [r2]                @ the color's other byte
+        lsls    r7, r7, #8
+        orrs    r7, r2
+        lsls    r7, r7, #17             @ red in the five highest bits, then green, then blue
+        lsls    r1, r1, #2
+        adds    r5, r4, r1              @ the pad's levels, less 2
+        adds    r4, #0x46
+        ldrb    r4, [r4]
+        movs    r6, #10
+        subs    r6, r6, r4              @ 10 - the brightness
+        movs    r4, #3
+2:      lsrs    r0, r7, #27             @ a level, 0-31
+        beq     3f
+        muls    r0, r6, r0
+        movs    r1, #10
+        ldr     r3, =UDIV
+        blx     r3                      @ keeps r4-r7
+        cmp     r0, #0
+        bne     3f
+        movs    r0, #1
+3:      adds    r0, #0x80
+        strb    r0, [r5, #2]
+        adds    r5, #1
+        lsls    r7, r7, #5
+        subs    r4, #1
+        bne     2b
+        pop     {r0, r1, r2, r4, r5, r6, r7, pc} @ what 0x5FD8 pushed
+        .p2align 2, 0
+        .ltorg
+        .size   pad_color, . - pad_color
 
 @ Where the firmware's report of the speed begins (0x7812, in 0x761C): when the
 @ speed byte says 33 1/3, and note 3 is on (PKT+0x14 bit 2) with the velocity
