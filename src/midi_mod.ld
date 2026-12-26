@@ -6,7 +6,8 @@
 ENTRY(midi_in)
 PHDRS
 {
-  hook_4a48 PT_LOAD; hook_5cca PT_LOAD; hook_604a PT_LOAD; hook_61de PT_LOAD; hook_61f2 PT_LOAD;
+  hook_4a48 PT_LOAD; hook_563c PT_LOAD; hook_5648 PT_LOAD; hook_5cca PT_LOAD; hook_604a PT_LOAD;
+  hook_6076 PT_LOAD; hook_6090 PT_LOAD; hook_609e PT_LOAD; hook_61de PT_LOAD; hook_61f2 PT_LOAD;
   hook_7812 PT_LOAD; hook_7840 PT_LOAD; hook_8ea2 PT_LOAD; hook_b57a PT_LOAD; hook_b582 PT_LOAD;
   hook_b8f8 PT_LOAD; hook_be00 PT_LOAD; hook_be90 PT_LOAD; hook_becc PT_LOAD; hook_c180 PT_LOAD;
   hook_c35a PT_LOAD; hook_c6b6 PT_LOAD; hook_c73c PT_LOAD; hook_10a94 PT_LOAD; patch PT_LOAD;
@@ -14,8 +15,13 @@ PHDRS
 SECTIONS
 {
   .hook.4a48 0x00004A48 : { KEEP(*(.hook.4a48)) } :hook_4a48
+  .hook.563c 0x0000563C : { KEEP(*(.hook.563c)) } :hook_563c
+  .hook.5648 0x00005648 : { KEEP(*(.hook.5648)) } :hook_5648
   .hook.5cca 0x00005CCA : { KEEP(*(.hook.5cca)) } :hook_5cca
   .hook.604a 0x0000604A : { KEEP(*(.hook.604a)) } :hook_604a
+  .hook.6076 0x00006076 : { KEEP(*(.hook.6076)) } :hook_6076
+  .hook.6090 0x00006090 : { KEEP(*(.hook.6090)) } :hook_6090
+  .hook.609e 0x0000609E : { KEEP(*(.hook.609e)) } :hook_609e
   .hook.61de 0x000061DE : { KEEP(*(.hook.61de)) } :hook_61de
   .hook.61f2 0x000061F2 : { KEEP(*(.hook.61f2)) } :hook_61f2
   .hook.7812 0x00007812 : { KEEP(*(.hook.7812)) } :hook_7812

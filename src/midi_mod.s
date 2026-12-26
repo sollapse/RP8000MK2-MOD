@@ -107,16 +107,32 @@
 @ channel 6 for deck 1 to 9 for deck 4 with the color as the velocity: it keeps
 @ the velocity in the deck's part of COLORS, at the note's place, and works out
 @ the pad's levels of red, green and blue, 0-31, from it (0x5FD8, one pad at a
-@ time): below 64, two bits for each, the levels 0, 10, 20 and 31. The message
-@ gives each its value's five high bits as the level. The patch stores them at
-@ the note's place too: 0x80 + the seven high bits there, which no velocity is,
-@ and the eight low bits 64 bytes further on, in rows that the firmware clears
-@ with the others and never reads. So the later of a Note On and a message for a
-@ note counts, and the firmware's clearing of the colors, at power-on and on the
-@ USB driver's 0x30 packet with 1, clears both. It stores the colors of all four
-@ decks and shows its own deck's, in every pad mode. The brightness that the LED
-@ CHECK sets, 0 (full) to 8, takes that many tenths off each level, as off a
-@ velocity's below 64, but the patch leaves at least 1 of a level above 0.
+@ time): below 64, two bits for each, the levels 0, 10, 20 and 31; from 64 on, a
+@ tenth of these, a dim color. The message gives the levels themselves, 0-127.
+@ The patch keeps 0x80 + red at the note's place, which no velocity is, and
+@ green and blue at two others that the firmware clears with the rest and never
+@ reads (COLORS below). So the later of a Note On and a message for a note
+@ counts, and the firmware's clearing of the colors, at power-on and on the USB
+@ driver's 0x30 packet with 1, clears both. It stores the colors of all four
+@ decks and shows its own deck's, in every pad mode. The brightness that the
+@ LED CHECK sets, 0 (full) to 8, takes that many tenths off each level, as off
+@ a velocity's below 64, but the patch leaves at least 1 of a level above 0.
+@
+@ The pads' controller. Another microcontroller drives the pads' LEDs, four for
+@ each pad: red, green, blue and one more, which on pads 1 to 6 lights a pad
+@ mode button. The firmware sends it the four levels of one pad after another,
+@ each pad's every 6 ms, and at power-on the command 8F 1F 00 BE, whose first
+@ value is the highest level, 31. The patch makes that 127 and scales the
+@ firmware's own levels to it where they go out, 4 * level + level / 8, so that
+@ its colors and lights stay as bright as they were. The levels that the patch
+@ sets for its colors are of 127 already. Bit 7 of a level (DISPLAY+2 to +0x21)
+@ tells them apart, by which the firmware says that the brightness does not
+@ apply: red, green and blue with bit 7 go out as they are. The firmware sets it
+@ for its dim colors, so the patch works these out of 127 too, as 0, 4, 8 and
+@ 12. The mode buttons' LEDs are scaled with bit 7 or without. The firmware
+@ sends the command once, 0.7 ms after power-on, and not again if the
+@ controller, still starting up, misses it: the patch has it sent every 64 ms
+@ while the power-on countdown (COUNTDOWN) runs, 1.5 s.
 @
 @ 16 2/3 rpm is half of 33 1/3: the speed byte says 33 1/3 and bit 0 of the
 @ patch's SPEED byte halves it. Every motor period the firmware sets is a
@@ -188,7 +204,7 @@
 @ reports, only while PKT+0x10 & 0x180 enables them, and not in Platter Play.
 @
 @ The patch's state is kept in bytes the firmware never uses, three of padding
-@ between its variables, two of its ADC task's and 64 of each deck's part of
+@ between its variables, two of its ADC task's and 104 of each deck's part of
 @ COLORS, which its startup clears with the rest of its variables (.bss,
 @ 0x20000200-0x200012DF):
 @   SPEED (0x20000B91): bit 0 16 2/3; bit 1 the ramp's doubling; bits 2-3 the
@@ -202,11 +218,13 @@
 @   SPEED_REPORTED (0x20000BBF): the CC 88 value last reported.
 @   PITCH_BEND (ADC+0x2A, 16 bits): bit 15 a MIDI pitch bend is in effect,
 @     bits 0-13 its value.
-@   COLORS (PKT+0x382): 64 bytes after the start of each deck's 160, the 64
-@     low bytes of the colors of its pads.
+@   COLORS (PKT+0x382): of each deck's 160 bytes, two for each of the 52 places
+@     of its pads' colors, 0-15, 24, 25, 30, 31 and 32-63: green 64 bytes after
+@     the place, blue at 16-23 for 0-7, 80-87 for 8-15, 26-29 for 24, 25, 30 and
+@     31, and 128-159 for 32-63 (blue_place).
 @
-@ Hooks, each a bl in place of 4 bytes of the firmware's code but the last, two
-@ words of a table:
+@ Hooks, each a bl in place of 4 bytes of the firmware's code, but for 0x5648,
+@ one instruction, and the last, two words of a table:
 @ - 0x8EA2, in the MIDI packet dispatcher. The dispatcher at 0x8EA0 starts with
 @   push {r0-r2, r4-r7, lr}; ldr r4, =PKT; str r0, [sp, #4], r0 being the
 @   packet's source (0 the computer, 1 TT LINK). A bl replaces the second and
@@ -223,7 +241,13 @@
 @   of ldr r3, =PANEL; ldr r4, =PKT; and bl speed_note in place of bl 0x7530,
 @   which sends a Note On with velocity 7F, for note 3.
 @ - 0x604A, in 0x5FD8, the refresh of a pad, which 0x761C calls: bl pad_color in
-@   place of ldrb r7, [r2, #2], the velocity, and ldr r4, =DISPLAY.
+@   place of ldrb r7, [r2, #2], the velocity, and ldr r4, =DISPLAY; and 0x6076,
+@   0x6090 and 0x609E, there, for red, green and blue of a dim color: bl
+@   dim_level in place of bl 0x2664, the division of the level by 10.
+@ - 0x563C, in 0x55E8, which gives each byte for the pads' controller to the task
+@   that sends them (0x5660): bl pad_level in place of uxtb r3, r0;
+@   cmp r3, #31, with which it limits a level to 31; and 0x5648, there, for the
+@   command's first value: movs r0, #127 in place of movs r0, #31.
 @ - 0xB582, in 0xB44C: bl period_div in place of bl 0x2664, the division that
 @   gives the target period.
 @ - 0xC73C, in 0xC708: bl ramp_div in place of bl 0x2664, the division that
@@ -264,14 +288,15 @@
                                         @ deck 0-3; +0x1E9, +0x1EA the USB-MIDI output queue's write and read
                                         @ index; +0x607 the torque's 0-127 value
         .equ    BEND_REPORT, PKT + 0x60C @ the pitch bend the firmware reports, 16 bits; +2 the one it last sent
-        .equ    COLORS, PKT + 0x382     @ the pads' colors: 160 bytes for each deck, ten rows of 16, of which the
-                                        @ firmware only clears the last six; rows 0-3 hold velocities, or the
-                                        @ patch's colors, whose other byte is four rows, 64 bytes, further on
+        .equ    COLORS, PKT + 0x382     @ the pads' colors: 160 bytes for each deck; the first 64 hold, at the
+                                        @ places of the pads' notes, velocities or 0x80 + the red of the patch's
+                                        @ colors, whose green and blue are at places that the firmware only clears
         .equ    SYSEX, PKT + 0x618      @ the SysEx message coming in: how many bytes, then the bytes, 21 at most
         .equ    PANEL, 0x20000BC8       @ panel state, the base the firmware's code loads
         .equ    PANEL20, PANEL + 0x20   @ panel state + 0x20: +0 speed (bit 7 +/-8%, bit 6 +/-16%, bit 5 +/-50%,
                                         @ bit 4 the quartz lock, bit 3 33 1/3, bit 2 45, bit 1 78),
-                                        @ +1 motor (bit 0 running), +4 bit 0 START/STOP drives the motor, bit 3
+                                        @ +1 motor (bit 0 running), +4 bit 0 START/STOP drives the motor, bit 2
+                                        @ the pads' controller is to get its command (0xB74E sends it), bit 3
                                         @ Platter Play, +5 bits 0-1 cleared by the speed buttons, +9 press events
                                         @ (bit 0 START/STOP), +0xA buttons down (bit 2 45, bit 6 33), +0x2E set
                                         @ to 0xFFFF by the speed buttons
@@ -280,16 +305,17 @@
         .equ    REPORTED, ADC + 0x26    @ +0 torque, +1 brake position last reported (padding the firmware never uses)
         .equ    PITCH_BEND, ADC + 0x2A  @ bit 15 a MIDI pitch bend is in effect, bits 0-13 its value (16 bits the
                                         @ firmware never uses)
-        .equ    COUNTDOWN, 0x20000BA0   @ 16 bits, from power-on: while nonzero, the ADC task calls the handlers
-                                        @ for every reading
+        .equ    COUNTDOWN, 0x20000BA0   @ 16 bits, from power-on, 1.5 s: while nonzero, the ADC task calls the
+                                        @ handlers for every reading
         .equ    SPEED, 0x20000B91       @ the patch's speed state (padding the firmware never uses)
         .equ    BLINK, 0x20000BB3       @ the LEDs' blink clock (padding)
         .equ    SPEED_REPORTED, 0x20000BBF @ CC 88 value last reported (padding)
         .equ    TICKS, 0x20000BB8       @ incremented by the 8 kHz timer interrupt
         .equ    SPEED_KEYS, 0x20000BA8  @ two bytes the speed buttons clear
         .equ    MOTION, 0x200004A4      @ the motor's: +0 bit 5 cleared by the speed buttons, +0x48 its target period
-        .equ    DISPLAY, 0x20000C1C     @ the LEDs' state: +2 to +4 pad 1's levels of red, green and blue, and those
-                                        @ of the next pads every 4 bytes; +0x46 the pads' brightness, 0 (full) to 8
+        .equ    DISPLAY, 0x20000C1C     @ the LEDs' state: +2 to +5 the levels of pad 1's red, green, blue and fourth
+                                        @ LED, and those of the next pads every 4 bytes, bit 7 set where the
+                                        @ brightness does not apply; +0x46 the brightness, 0 (full) to 8
         .equ    LEDS, 0x20000C4B        @ DISPLAY+0x2F: the LEDs, bit 7 33, bit 6 45 (both 78), bit 1 Pitch Reset
         .equ    MODE, 0x20000C4D        @ DISPLAY+0x31: the display mode (6 the brake time)
         .equ    MODE_TIME, 0x20000C52   @ DISPLAY+0x36: its time, 16 bits
@@ -313,6 +339,14 @@
         bl      pitch_reset_period      @ at 0x4A48, in the LED update, in place of:
                                         @ ldr r2, [pc, #0x1b0]; ldr r0, [r2, #0x48]
 
+        .section .hook.563c, "ax", %progbits
+        bl      pad_level               @ at 0x563C, in 0x55E8 (what goes to the pads' controller), in place of:
+                                        @ uxtb r3, r0; cmp r3, #31
+
+        .section .hook.5648, "ax", %progbits
+        movs    r0, #127                @ at 0x5648, in 0x55E8, in place of: movs r0, #31 (the highest level, the
+                                        @ first value of the controller's command)
+
         .section .hook.5cca, "ax", %progbits
         bl      period_div              @ at 0x5CCA, in 0x5C64 (a Platter Play note), in place of: bl 0x2664 (its
                                         @ period)
@@ -320,6 +354,16 @@
         .section .hook.604a, "ax", %progbits
         bl      pad_color               @ at 0x604A, in 0x5FD8 (the refresh of a pad), in place of:
                                         @ ldrb r7, [r2, #2]; ldr r4, [pc, #0x88]
+
+        .section .hook.6076, "ax", %progbits
+        bl      dim_level               @ at 0x6076, in 0x5FD8 (a dim color's red), in place of: bl 0x2664 (its
+                                        @ level / 10)
+
+        .section .hook.6090, "ax", %progbits
+        bl      dim_level               @ at 0x6090, likewise (its green)
+
+        .section .hook.609e, "ax", %progbits
+        bl      dim_level               @ at 0x609E, likewise (its blue)
 
         .section .hook.61de, "ax", %progbits
         bl      led_task                @ at 0x61DE, in the main loop, in place of: bl 0x48D8 (the LED update)
@@ -475,21 +519,14 @@ pad_sysex:                              @ the packet: green, blue, F7
         bhi     4f                      @ a byte above 127: no SysEx data
         movs    r5, #160
         muls    r3, r5, r3
-        adds    r3, r3, r0
         ldr     r5, =COLORS
-        adds    r3, r3, r5              @ the pad's color
-        movs    r5, #0x7C
-        ands    r1, r5
-        lsrs    r5, r2, #5
-        orrs    r1, r5
-        adds    r1, #0x80               @ bit 7, as in no velocity; red's five high bits; green's two highest
-        strb    r1, [r3]
-        lsrs    r2, r2, #2
-        lsls    r2, r2, #5
-        lsrs    r4, r4, #2
-        orrs    r2, r4                  @ green's next three; blue's five high bits
-        adds    r3, #64
-        strb    r2, [r3]
+        adds    r3, r3, r5              @ the deck's colors
+        adds    r1, #0x80               @ bit 7, as in no velocity, and red
+        strb    r1, [r3, r0]
+        bl      blue_place
+        strb    r4, [r3, r1]            @ blue
+        adds    r0, #64
+        strb    r2, [r3, r0]            @ green
 4:      pop     {r4, r5, pc}
 
 pitch_bend:
@@ -1088,7 +1125,8 @@ speed_button:
 
 @ The main loop's call of the LED update. Before it, the 33 and 45 LEDs are
 @ put back as the firmware set them; after it, they are kept, and at 16 2/3
-@ outside Platter Play, where the 33 LED is lit alone, both blink.
+@ outside Platter Play, where the 33 LED is lit alone, both blink. Their clock
+@ also times the repeats of the pads' controller's command at power-on.
         .global led_task
         .type   led_task, %function
         .thumb_func
@@ -1108,6 +1146,17 @@ led_task:
         lsls    r2, r2, #7
         orrs    r1, r2
         strb    r1, [r3]
+        lsls    r1, r1, #30             @ At every fourth, 64 ms apart,
+        bne     1f
+        ldr     r3, =COUNTDOWN
+        ldrh    r0, [r3]
+        cmp     r0, #0                  @ while the power-on countdown runs:
+        beq     1f
+        ldr     r3, =PANEL20
+        ldrb    r0, [r3, #4]
+        movs    r1, #4
+        orrs    r0, r1
+        strb    r0, [r3, #4]            @ the pads' controller is to get its command again.
 1:      ldr     r4, =SPEED
         ldr     r3, =LEDS
         ldrb    r0, [r3]
@@ -1168,19 +1217,31 @@ pad_color:
         cmp     r7, #127
         bhi     1f
         bx      lr                      @ a velocity
-1:      adds    r2, #2 + 64
-        ldrb    r2, [r2]                @ the color's other byte
-        lsls    r7, r7, #8
-        orrs    r7, r2
-        lsls    r7, r7, #17             @ red in the five highest bits, then green, then blue
-        lsls    r1, r1, #2
+1:      lsls    r1, r1, #2
         adds    r5, r4, r1              @ the pad's levels, less 2
         adds    r4, #0x46
         ldrb    r4, [r4]
         movs    r6, #10
         subs    r6, r6, r4              @ 10 - the brightness
+        ldr     r3, =PKT + 0x54
+        ldrb    r3, [r3]                @ the deck, 0-3
+        movs    r0, #160
+        muls    r3, r0, r3
+        ldr     r0, =COLORS - 2
+        adds    r3, r3, r0              @ the deck's colors, less 2
+        subs    r0, r2, r3              @ the color's place
+        bl      blue_place
+        adds    r1, r1, r3
+        ldrb    r1, [r1, #2]            @ blue
+        movs    r0, #2 + 64
+        ldrb    r0, [r2, r0]            @ green
+        lsls    r7, r7, #25             @ red in the seven highest bits,
+        lsls    r0, r0, #18
+        orrs    r7, r0                  @ then green,
+        lsls    r1, r1, #11
+        orrs    r7, r1                  @ then blue
         movs    r4, #3
-2:      lsrs    r0, r7, #27             @ a level, 0-31
+2:      lsrs    r0, r7, #25             @ a level, 0-127
         beq     3f
         muls    r0, r6, r0
         movs    r1, #10
@@ -1192,13 +1253,72 @@ pad_color:
 3:      adds    r0, #0x80
         strb    r0, [r5, #2]
         adds    r5, #1
-        lsls    r7, r7, #5
+        lsls    r7, r7, #7
         subs    r4, #1
         bne     2b
         pop     {r0, r1, r2, r4, r5, r6, r7, pc} @ what 0x5FD8 pushed
         .p2align 2, 0
         .ltorg
         .size   pad_color, . - pad_color
+
+@ Where a color's blue is kept: r1 = its place in the deck's part of COLORS for
+@ the color's own place r0, 0-15, 24, 25, 30, 31 or 32-63: 16-23, 80-87, 26-29
+@ or 128-159, one for each. Keeps r0 and r2-r7.
+        .type   blue_place, %function
+        .thumb_func
+blue_place:
+        movs    r1, #0xA0               @ 32-63: 128-159
+        cmp     r0, #32
+        bhs     1f
+        movs    r1, #0x02               @ 24, 25, 30, 31: 26, 27, 28, 29
+        cmp     r0, #24
+        bhs     1f
+        movs    r1, #0x58               @ 8-15: 80-87
+        cmp     r0, #8
+        bhs     1f
+        movs    r1, #0x10               @ 0-7: 16-23
+1:      eors    r1, r0
+        bx      lr
+        .size   blue_place, . - blue_place
+
+@ A level of a dim color in the refresh of a pad, which sets bit 7 with it: r0 /
+@ r1, r0 being 0, 10, 20 or 31 and r1 10, as the bl replaced gave it, but of 127
+@ instead of 31, so 0, 4, 8 or 12. Keeps r4-r7.
+        .type   dim_level, %function
+        .thumb_func
+dim_level:
+        push    {r4, lr}
+        ldr     r2, =UDIV
+        blx     r2
+        lsls    r0, r0, #2
+        pop     {r4, pc}
+        .size   dim_level, . - dim_level
+
+@ The level r0 of an LED on its way to the pads' controller, where 0x55E8 would
+@ limit it to 31, as 0-127. r3 = 0x7F says that it had bit 7, and then r1 is 4 *
+@ the pad + which of its LEDs: 0 red, 1 green, 2 blue, which are 0-127 already,
+@ or 3, a pad mode button's. Returns with the flags of a level within the limit.
+@ Keeps r2-r7.
+        .type   pad_level, %function
+        .thumb_func
+pad_level:
+        cmp     r3, #0x7F
+        bne     1f                      @ no bit 7
+        lsls    r1, r1, #30
+        lsrs    r1, r1, #30
+        cmp     r1, #3
+        bne     3f
+1:      cmp     r0, #31                 @ the firmware's limit
+        bls     2f
+        movs    r0, #31
+2:      lsrs    r1, r0, #3
+        lsls    r0, r0, #2
+        adds    r0, r0, r1              @ 0-31 as 0-127: 10 as 41, 20 as 82
+3:      cmp     r0, r0                  @ within the limit
+        bx      lr
+        .p2align 2, 0
+        .ltorg
+        .size   pad_level, . - pad_level
 
 @ Where the firmware's report of the speed begins (0x7812, in 0x761C): when the
 @ speed byte says 33 1/3, and note 3 is on (PKT+0x14 bit 2) with the velocity

@@ -33,7 +33,9 @@ Checked at every step, against the model:
     one it last sent;
   - the pads' colors, all 640 bytes of them (hashed); the levels of red, green
     and blue that each image works out from them for the 8 pads; and what it
-    then sends to the pads' controller, at the brightness set;
+    then sends to the pads' controller, at the brightness set, with the other
+    LED of each pad's four and the setup command: levels of 31 in the stock
+    image and of 127 in the patched one;
   - the target period, the ramp's periods and those of Platter Play's notes
     and bends: in the patched image, the stock image's doubled at 16 2/3, as
     the patch works them out then; and the motor's drive that the firmware
@@ -89,12 +91,13 @@ POKES = {PKT + 0x0E: 'usb', PKT + 0x10: 'p10', PKT + 0x11: 'p11', PKT + 0x4A: 'p
          ADC + 0x34: 'ap', 0x20000C04: 'ppn', 0x20000C16: 'count',
          ADC + 0x38: 'target', MOTION + 0x44: 'rp', MOTION + 0x48: 'pd', MOTION + 0x4C: 'rc', 0x20000BA0: 'startup',
          0x20000BB8: 'ticks', 0x20000BBB: 'ab', 0x20000BCA: 'p02', 0x20000BE8: 'sp', 0x20000BEA: 'e2',
-         0x20000C4D: 'md', 0x20000C52: 'to', 0x20000C62: 'bright', 0x20000C65: 'pn'}
+         0x20000C4D: 'md', 0x20000C52: 'to', 0x20000C60: 'check', 0x20000C62: 'bright', 0x20000C65: 'pn',
+         **{0x20000C21 + 4 * i: f'other{i}' for i in range(8)}}
 ADDRESS = {name: a for a, name in POKES.items()}
 # The fields of a trace line besides the hash, ring index and registers.
 FIELDS = ('ev', 'mo', 'en', 'p0', 'p1', 'c0', 'c1', 'tq', 'b7', 'br', 'rt', 'e2', 'aa', 'ab', 'md', 'to', 'ic',
           'qw', 'qr', 'q', 'at', 'sp', 'hd', 'pn', 's0', 's1', 's2', 'lb', 'tg', 'ap', 'pd', 'rp', 'rc', 'm4', 'm6',
-          'dv', 'fr', 'sm', 'sc', 'pb', 'pr', 'pe', 'cl', 'lv', 'sd')
+          'dv', 'fr', 'sm', 'sc', 'pb', 'pr', 'pe', 'cl', 'lv', 'su', 'sd')
 TEXT = ('q', 'lv', 'sd')  # those that are not one number
 P11 = 0x10  # PKT+0x11 bit 4: the two speed buttons together select 78
 # The buttons down and pressed, (HELD, EVENT), that select a speed: 33 1/3 (or 16 2/3), 45, 78.
@@ -256,10 +259,11 @@ def scenarios():
         send(0, ON, 0x94 + deck, number, velocity, note=note)
 
     def pads(*colors, note=''):
-        # the refresh of the 8 pads, and red, green and blue (0-31) that then go
-        # to them; the pads after the last one written down are off
-        colors += ((0, 0, 0),) * (8 - len(colors))
-        step('pads', (), {'sd': pads_text([level for c in colors for level in c])}, note)
+        # the refresh of the 8 pads, and red, green, blue and the other LED
+        # (0-127, and 0 where left out) that then go to them; the pads after
+        # the last one written down are off
+        colors = [(*c, 0, 0, 0, 0)[:4] for c in (*colors, *((),) * (8 - len(colors)))]
+        step('pads', (), {'sd': pads_text([level for c in colors for level in c]), 'su': 0x7F00BE}, note)
 
     def connect():  # the main loop runs until a host opens the USB MIDI port
         report('-', 'no host yet')
@@ -787,6 +791,26 @@ def scenarios():
         poke('ticks', 0x80 if i % 2 else 0)
         led()
 
+    # While the power-on countdown runs, every fourth change of the clock has
+    # the firmware send the pads' controller its setup command again (bit 2).
+    for enable, changes in ((0x01, 131), (0x09, 7), (0x00, 7)):  # the count of the changes starts again after 127
+        reset(enable=enable, note="the pads' controller's setup command at power-on")
+        poke('startup', 150, 2, note='the power-on countdown runs')
+        for i in range(1, changes + 1):
+            poke('ticks', 0x80 if i % 2 else 0x7F, note='the clock')
+            led({'en': enable | (4 if i % 4 == 0 else 0)})
+            if i % 4 == 0:
+                seten(enable, 'the firmware sends it')
+                led({'en': enable}, 'no change of the clock: not again')
+        poke('startup', 1, 2, note='the last of it')
+        poke('ticks', 0x7F)
+        led({'en': enable | 4})
+        seten(enable)
+        poke('startup', 0, 2, note='it is over')
+        for i in range(1, 6):
+            poke('ticks', 0x80 if i % 2 else 0x7F)
+            led({'en': enable})
+
     # The strobe: 50 Hz at 16 2/3, so that the 33 1/3 row stands still.
     reset(speed=0x18, note='the strobe')
     poke('p11', P11)
@@ -1104,52 +1128,90 @@ def scenarios():
          note="note 3's end on channel 13, from what the patch returned for its Note On; note 4")
 
     # The pads' colors by the SysEx message F0 7D 01, deck, note, red, green,
-    # blue, F7: each color's value of 0 to 127 as one of the pads' 32 levels.
-    # The firmware takes a color from a Note On's velocity, two bits of each.
+    # blue, F7: each color's value is the pad's level, 0 to 127. The firmware
+    # takes a color from a Note On's velocity, two bits of each, for the levels
+    # 0, 10, 20 and 31 of 31, which go to the pads as 0, 41, 82 and 127 of 127.
     reset(note="the pads' colors")
     color(1, 20, 127, 40, 0, 'pad 1 of deck 1')
-    pads((31, 10, 0), note='orange')
+    pads((127, 40, 0), note='orange')
     color_note(1, 20, 0x0C, 'a Note On after it')
-    pads((0, 31, 0), note='counts: green')
+    pads((0, 127, 0), note='counts: green')
     color(1, 20, 0, 0, 127, 'the message again')
-    pads((0, 0, 31), note='counts: blue')
+    pads((0, 0, 127), note='counts: blue')
     color_note(1, 20, 0x80, 'a velocity byte with bit 7: the firmware takes none')
     send(0, OFF, 0x85, 20, 0, note='nor a Note Off')
-    pads((0, 0, 31), note='still blue')
+    pads((0, 0, 127), note='still blue')
     color_note(1, 21, 0x40 | 0x36, 'dim')
     color(1, 22, 4, 8, 12)
-    color(1, 23, 3, 3, 3, 'below the first level: off')
-    pads((0, 0, 31), (3, 1, 2), (1, 2, 3))
+    color(1, 23, 1, 2, 3, 'the lowest levels')
+    color_note(1, 24, 0x36, 'the color that is dim on pad 2')
+    pads((0, 0, 127), (12, 4, 8), (4, 8, 12), (1, 2, 3), (127, 41, 82))
     color(1, 21, 127, 127, 127, 'white in place of the dim color')
     color(1, 20, 0, 0, 0, 'off')
-    pads((0, 0, 0), (31, 31, 31), (1, 2, 3))
+    pads((0, 0, 0), (127, 127, 127), (4, 8, 12), (1, 2, 3), (127, 41, 82))
     color_note(1, 21, 0, 'velocity 0')
-    pads((0, 0, 0), (0, 0, 0), (1, 2, 3), note='off too')
+    pads((0, 0, 0), (0, 0, 0), (4, 8, 12), (1, 2, 3), (127, 41, 82), note='off too')
     reset(note="the pads' colors: every value of each color")
     for v in range(0, 128, 8):
         rgb = [(x, (5 * x + 3) & 127, 127 - x) for x in range(v, v + 8)]
         for i, c in enumerate(rgb):
             color(1, 20 + i, *c)
-        pads(*[tuple(x // 4 for x in c) for c in rgb])
+        pads(*rgb)
+    reset(note="the pads' colors: every velocity of a Note On")
+    for v in range(0, 128, 8):
+        for i in range(8):
+            color_note(1, 20 + i, v + i)
+        pads(*[tuple((0, 4, 8, 12)[x >> k & 3] if x & 64 else (0, 41, 82, 127)[x >> k & 3] for k in (4, 2, 0))
+               for x in range(v, v + 8)])
 
     # The brightness that the LED CHECK sets, 0 (full) to 8: the message's
-    # colors as the same ones by Note On, whose levels are 0, 10, 20 and 31.
+    # colors about as the same ones by Note On. A dim color has its own level.
     reset(note="the pads' brightness")
-    same = []
-    for i, velocity in enumerate((0x34, 0x1B, 0x3F, 0x09)):
-        color_note(1, 20 + i, velocity)
-        color(1, 24 + i, *(40 * k + (k == 3) * 7 for k in (velocity >> 4, velocity >> 2 & 3, velocity & 3)))
-        same.append(tuple((0, 10, 20, 31)[k] for k in (velocity >> 4, velocity >> 2 & 3, velocity & 3)))
-    pads(*same, *same)
-    for b in range(1, 9):
+    by_note = {0: (0, 41, 82, 127), 1: (0, 37, 74, 111), 2: (0, 33, 66, 99), 3: (0, 28, 57, 86), 4: (0, 24, 49, 74),
+               5: (0, 20, 41, 61), 6: (0, 16, 33, 49), 7: (0, 12, 24, 37), 8: (0, 8, 16, 24)}
+    bits = [(v >> 4, v >> 2 & 3, v & 3) for v in (0x34, 0x1B, 0x3F)]
+    for i, c in enumerate(bits):
+        color_note(1, 20 + i, c[0] << 4 | c[1] << 2 | c[2])
+        color(1, 24 + i, *(by_note[0][k] for k in c))
+    color_note(1, 23, 0x40 | 0x1B, 'dim')
+    color(1, 27, 4, 8, 12)
+    for b in range(9):
         poke('bright', b)
-        dimmed = [tuple(x // 10 * (10 - b) for x in c) for c in same]
-        pads((dimmed[0]), *dimmed[1:], *[tuple(x * (10 - b) // 10 for x in c) for c in same], note=f'{10 - b} tenths')
+        pads(*[tuple(by_note[b][k] for k in c) for c in bits], (4, 8, 12),
+             *[tuple(by_note[0][k] * (10 - b) // 10 for k in c) for c in bits],
+             (4 * (10 - b) // 10 or 1, 8 * (10 - b) // 10, 12 * (10 - b) // 10), note=f'{10 - b} tenths')
     for i in range(8):
-        color(1, 20 + i, 4 * i, 4 * i + 3, 127 - 4 * i)
-    pads(*[(min(i, 1), min(i, 1), (31 - i) * 2 // 10) for i in range(8)], note='2 tenths of the lowest levels: still lit')
+        color(1, 20 + i, i, 4 * i + 3, 127 - 4 * i)
+    pads(*[(min(i, 1), (4 * i + 3) // 5 or 1, (127 - 4 * i) // 5) for i in range(8)],
+         note='2 tenths of the lowest levels: still lit')
     poke('bright', 0)
-    pads(*[(i, i, 31 - i) for i in range(8)])
+    pads(*[(i, 4 * i + 3, 127 - 4 * i) for i in range(8)])
+
+    # The other LED of each pad's four, a pad mode button's: the firmware gives
+    # it 1 to 3 of 31 with bit 7, which are to stay so whatever the brightness.
+    reset(note="the pad mode buttons' LEDs")
+    color(1, 20, 1, 100, 127)
+    for i, v in enumerate((0x81, 0x82, 0x83, 0x80, 0x1F, 0x14, 0x0A, 0x03)):
+        poke(f'other{i}', v)
+    others = [4, 8, 12, 0, 127, 82, 41, 12]
+    pads((1, 100, 127, others[0]), *[(0, 0, 0, x) for x in others[1:]])
+    poke('bright', 3)
+    others[4:] = [86, 57, 28, 0]
+    pads((1, 70, 88, others[0]), *[(0, 0, 0, x) for x in others[1:]], note='7 tenths')
+    poke('bright', 0)
+    for i, v in enumerate((0x9F, 0xA0, 0xFF, 0x20, 0x7F, 0x1E, 0x01, 0x02)):
+        poke(f'other{i}', v, note='31 at most')
+    others = [127, 127, 127, 127, 127, 123, 4, 8]
+    pads((1, 100, 127, others[0]), *[(0, 0, 0, x) for x in others[1:]])
+    # The LED CHECK, display mode 3: every LED at the brightness it sets, until
+    # it sets a color itself (DISPLAY+0x44); then the levels again.
+    poke('md', 3, note='the LED CHECK')
+    for b, level in enumerate(by_note[k][3] for k in range(9)):
+        poke('bright', b)
+        pads(*((level,) * 4,) * 8, note=f'{10 - b} tenths')
+    poke('bright', 0)
+    poke('check', 1)
+    pads((1, 100, 127, others[0]), *[(0, 0, 0, x) for x in others[1:]])
 
     # Every note that sets a color, for all four decks; each deck shows its own,
     # in every mode of the pads, without and with SHIFT.
@@ -1164,20 +1226,19 @@ def scenarios():
             poke(f'pm{deck - 1}', 1 << mode | 0x400, 2, note=f"the pads' mode {mode}")
             for shift in (0, 1):
                 poke('p02', 4 * shift, note='SHIFT' if shift else 'no SHIFT')
-                pads(*[tuple(x // 4 for x in shade(deck, n)) for n in PAD_NOTES[mode][shift]])
+                pads(*[shade(deck, n) for n in PAD_NOTES[mode][shift]])
     poke('pm3', 0, 2, note='no mode: as LOOP')
-    pads(*[tuple(x // 4 for x in shade(4, n)) for n in LOOP[1]])
+    pads(*[shade(4, n) for n in LOOP[1]])
     poke('p02', 0)
     poke('pm3', 4, 2, note='USER 1, where the firmware shows the velocities 52, 116 and 127 as 116, 127 and 52')
     for i, velocity in enumerate((52, 116, 127)):
         color_note(4, 93 + i, velocity)
-    color(4, 96, 0x34 << 1, 0, 0)
-    pads((3, 1, 0), (3, 3, 3), (31, 10, 0), (26, 0, 0), *[tuple(x // 4 for x in shade(4, n)) for n in range(97, 101)])
+    color(4, 96, 0x34, 0x74, 0x7F, 'the same bytes in a message are levels')
+    pads((12, 4, 0), (12, 12, 12), (127, 41, 0), (52, 116, 127), *[shade(4, n) for n in range(97, 101)])
     poke('deck', 4, note='no deck 5: a message names its deck')
     color(4, 93, 127, 0, 0)
     poke('deck', 3)
-    pads((31, 0, 0), (3, 3, 3), (31, 10, 0), (26, 0, 0),
-         *[tuple(x // 4 for x in shade(4, n)) for n in range(97, 101)])
+    pads((127, 0, 0), (12, 12, 12), (127, 41, 0), (52, 116, 127), *[shade(4, n) for n in range(97, 101)])
 
     # Anything else changes no color: pad 1 of each deck stays as it was.
     reset(note="not the pads' message")
@@ -1200,10 +1261,10 @@ def scenarios():
                  (0xF0, 0, 0x20, 0x7F, 1, 20, 127, 0, 0xF7), (0xF0, 0x7E, 0x7F, 6, 1, 0xF7), (0xF0, 0xF7),
                  (1, 20, 127, 0, 0, 0xF7)):
         sysex(*data, note='another message')
-    pads((10, 20, 30), note='as it was')
+    pads((40, 80, 120), note='as it was')
     for deck in range(1, 4):
         poke('deck', deck, note=f'deck {deck + 1}')
-        pads((10, 20, 30))
+        pads((40, 80, 120))
     poke('deck', 0)
     call(SYSEX_PARSER, note='0x80E0: the firmware drops the message')
     for header, *data in ((4, 1, 20, 127), (7, 0, 0, 0xF7)):
@@ -1213,29 +1274,29 @@ def scenarios():
         send(0, header, *data, note='cable 1')
     for header, *data in ((4, 0xF0, 0x7D, 1), (4, 1, 20, 127), (0x17, 0, 0, 0xF7), (5, 0xF7, 0, 0)):
         send(0, header, *data, note='its last packet on cable 1')
-    pads((10, 20, 30), note='as it was')
+    pads((40, 80, 120), note='as it was')
 
     # Its three packets with others between them.
     reset(note="the pads' message among others")
     for header, *data in ((4, 0xF0, 0x7D, 1), (0x0F, 0xF8, 0, 0), (4, 1, 20, 127), (ON, 0x95, 21, 0x30),
                           (CC, 0xBB, 85, 99), (0x0F, 0xFE, 0, 0), (7, 64, 0, 0xF7)):
         send(0, header, *data, note='clock, Note On, CC 85 and Active Sensing between its packets')
-    pads((31, 16, 0), (31, 0, 0))
+    pads((127, 64, 0), (127, 0, 0))
     reset(note="the pads' message begun again, from TT LINK, and one after the other")
     color(1, 20, 127, 64, 0)
     for header, *data in ((4, 0xF0, 0x7D, 1), (4, 0xF0, 0x7D, 1), (4, 1, 22, 0), (4, 0xF0, 0x7D, 1), (4, 1, 23, 8),
                           (7, 16, 24, 0xF7)):
         send(0, header, *data, note='begun again twice')
-    pads((31, 16, 0), (0, 0, 0), (0, 0, 0), (2, 4, 6))
+    pads((127, 64, 0), (0, 0, 0), (0, 0, 0), (8, 16, 24))
     color(1, 24, 100, 50, 25, 'source 1 (TT LINK)', src=1)
     color(1, 25, 25, 50, 100, 'then source 0')
     call(SYSEX_PARSER, note='0x80E0')
     color(1, 26, 50, 100, 25, 'after the firmware dropped the one before')
-    pads((31, 16, 0), (0, 0, 0), (0, 0, 0), (2, 4, 6), (25, 12, 6), (6, 12, 25), (12, 25, 6))
+    pads((127, 64, 0), (0, 0, 0), (0, 0, 0), (8, 16, 24), (100, 50, 25), (25, 50, 100), (50, 100, 25))
     for _ in range(3):  # the TT LINK ring of 32 packets goes round
         for i in range(8):
             color(1, 20 + i, 16 * i, 127 - 16 * i, 64)
-    pads(*[(4 * i, 31 - 4 * i, 16) for i in range(8)])
+    pads(*[(16 * i, 127 - 16 * i, 64) for i in range(8)])
 
     # In the main loop the firmware refreshes one pad a pass, while a host is
     # connected; the USB driver's packet that says it has gone clears the colors.
@@ -1246,12 +1307,12 @@ def scenarios():
     sendfw(0, DRIVER, 0, 0, 2, {'q': '099f7f7f'}, 'a host connects: the firmware sends its note 7F')
     drain()
     report('0bbb5500,0bbb5600,0bbb5820', 'all three reported')
-    pads((31, 10, 0))
+    pads((127, 40, 0))
     sendfw(0, DRIVER, 1, 0, 2, note='the driver starts again')
     sendfw(0, DRIVER, 0, 0, 2, {'q': '099f7f7f'}, 'the host connects again')
     drain()
     report('-', 'not reported again')
-    pads((31, 10, 0), note='the color stays')
+    pads((127, 40, 0), note='the color stays')
     sendfw(0, DRIVER, 1, 0, 1, note='the host has gone')
     pads(note='the colors cleared')
     report('-', 'no host')
@@ -1265,7 +1326,7 @@ def scenarios():
     poke('usb', 0x2002, 2, note='a host has connected (PKT+0xE bits 1 and 13)')
     lit = {}
     for i in (1, 2, 3, 4, 5, 6, 7, 0):
-        lit[i] = (0x9F, 0x80 | 4 * i, 0x80)
+        lit[i] = (0xFF, 0x80 | 16 * i, 0x80)
         call(REPORTS, want={'lv': pads_text([x for k in range(8) for x in lit.get(k, (0, 0, 0))])},
              note=f'0x761C: pad {i + 1} refreshed')
     color(1, 21, 0, 0, 127)
@@ -1274,8 +1335,8 @@ def scenarios():
     color(1, 22, 127, 127, 127, 'a message in Platter Play')
     call(REPORTS)
     seten(0x01)
-    call(REPORTS, want={'lv': '000000,80809f,000000,000000,000000,000000,000000,000000'}, note='pad 2 refreshed')
-    call(REPORTS, want={'lv': '000000,80809f,9f9f9f,000000,000000,000000,000000,000000'}, note='pad 3')
+    call(REPORTS, want={'lv': '000000,8080ff,000000,000000,000000,000000,000000,000000'}, note='pad 2 refreshed')
+    call(REPORTS, want={'lv': '000000,8080ff,ffffff,000000,000000,000000,000000,000000'}, note='pad 3')
 
     # Mixed traffic, both sources, more than the 32-entry TT LINK ring holds.
     reset(note='mixed traffic')
@@ -1313,10 +1374,11 @@ class State:
         self.n3 = 0  # the firmware's report of the speed has note 3 on (PKT+0x14 bit 2)
         self.rdeck = 0  # and the deck it last reported (PKT+0x381)
         self.colors = bytearray(640)  # the pads' (PKT+0x382): for each deck 160 bytes, ten rows of 16
-        self.levels = [0] * 24  # red, green and blue of the 8 pads,
-        self.sent = None  # and what goes to their controller, in a pads step
+        self.levels = [0] * 24  # red, green and blue of the 8 pads, and of each the other LED
+        self.other0 = self.other1 = self.other2 = self.other3 = self.other4 = self.other5 = self.other6 = self.other7 = 0
+        self.sent, self.setup = None, 0  # what goes to their controller, and its setup command, in a pads step
         self.pad = 0  # the pad refreshed last
-        self.pm0 = self.pm1 = self.pm2 = self.pm3 = self.bright = 0
+        self.pm0 = self.pm1 = self.pm2 = self.pm3 = self.bright = self.check = 0
         self.sx, self.sxn = bytearray(21), 0  # the SysEx message coming in (PKT+0x619) and its length so far (PKT+0x618)
 
     def fields(self):
@@ -1327,12 +1389,13 @@ class State:
                 'pn': self.pn, 's0': self.s0, 's1': self.s1, 's2': self.s2, 'lb': self.lb, 'tg': self.target,
                 'ap': self.ap, 'pd': self.pd, 'rp': self.rp, 'rc': self.rc, 'm4': self.m4, 'm6': self.m6,
                 'dv': self.dv, 'fr': self.fr, 'sm': self.sm, 'sc': self.sc, 'pb': self.pb, 'pr': self.pr,
-                'pe': self.pe, 'cl': fnv(bytes(self.colors)), 'lv': pads_text(self.levels),
+                'pe': self.pe, 'cl': fnv(bytes(self.colors)), 'lv': pads_text(self.levels), 'su': self.setup,
                 'sd': '-' if self.sent is None else pads_text(self.sent)}
 
 
-def pads_text(levels):  # as the harness writes the levels of the 8 pads
-    return ','.join(bytes(levels[i:i + 3]).hex() for i in range(0, 24, 3))
+def pads_text(levels):  # as the harness writes the levels of the 8 pads, 3 or 4 of each
+    n = len(levels) // 8
+    return ','.join(bytes(levels[i:i + n]).hex() for i in range(0, len(levels), n))
 
 
 @functools.lru_cache(None)
@@ -1453,9 +1516,14 @@ def take_color_sysex(st, data):  # the patch, at a message's last packet of thre
     deck, note, red = st.sx[3:6]
     green, blue = data[:2]
     if 1 <= deck <= 4 and place(note) is not None and max(red, green, blue) < 0x80:
-        at = 160 * (deck - 1) + place(note)
-        color = 0x8000 | red // 4 << 10 | green // 4 << 5 | blue // 4
-        st.colors[at], st.colors[at + 64] = color >> 8, color & 0xFF
+        for at, level in zip(color_bytes(deck - 1, place(note)), (0x80 | red, green, blue)):
+            st.colors[at] = level
+
+
+def color_bytes(deck, at):  # the patch's: where it keeps the red, green and blue of the color at a place
+    blue = (at + 16 if at < 8 else at + 72 if at < 16 else {24: 26, 25: 27, 30: 28, 31: 29}[at] if at < 32
+            else at + 96)
+    return [160 * deck + b for b in (at, at + 64, blue)]
 
 
 def take_sysex(st, header, data):  # 0x7E44: only the first packet's kind begins a message, only the others end it
@@ -1471,29 +1539,37 @@ def take_sysex(st, header, data):  # 0x7E44: only the first packet's kind begins
         st.sxn = 0xFF
 
 
-def refresh_pad(st):  # 0x5FD8: the next pad's levels from its color
+def refresh_pad(st, patched):  # 0x5FD8: the next pad's levels from its color
     st.pad = (st.pad + 1) % 8
     modes = (st.pm0, st.pm1, st.pm2, st.pm3)[st.deck]
     mode = next((k for k in range(10) if modes >> k & 1), 6)
-    at = 160 * st.deck + place(PAD_NOTES[mode][st.p02 >> 2 & 1][st.pad])
-    color = st.colors[at]
-    if color & 0x80:  # the patch's: 15 bits, at the brightness already
-        color = (color & 0x7F) << 8 | st.colors[at + 64]
-        levels = [0x80 | (max(1, v * (10 - st.bright) // 10) if v else 0)
-                  for v in (color >> 10, color >> 5 & 31, color & 31)]
+    kept = [st.colors[at] for at in color_bytes(st.deck, place(PAD_NOTES[mode][st.p02 >> 2 & 1][st.pad]))]
+    color = kept[0]
+    if color & 0x80:  # the patch's: levels of 127, at the brightness already
+        levels = [0x80 | (max(1, v * (10 - st.bright) // 10) if v else 0) for v in (color & 0x7F, *kept[1:])]
     else:
         if mode in (2, 5):
             color = {52: 116, 116: 127, 127: 52}.get(color, color)
         levels = [(0, 10, 20, 31)[color >> k & 3] for k in (4, 2, 0)]
-        if color & 0x40:
-            levels = [0x80 | v // 10 for v in levels]
+        if color & 0x40:  # dim: levels of 31, or of 127 in the patched image
+            levels = [0x80 | v // 10 * (4 if patched else 1) for v in levels]
     st.levels[3 * st.pad:3 * st.pad + 3] = levels
 
 
-def pad_output(st, level):  # 0x55E8: a level at the brightness, or with bit 7 as it is
+def pad_output(st, level, led, patched):  # 0x55E8: a level at the brightness, or with bit 7 as it is
+    if st.md == 3 and not st.check:  # the LED CHECK lights all
+        level = 31
     if level & 0x80:
-        return min(level & 0x7F, 31)
-    return level // 10 * (10 - st.bright) if st.bright else level
+        level &= 0x7F
+        if patched and led < 3:  # red, green and blue: of 127 already
+            return level
+    elif st.bright:
+        level = level // 10 * (10 - st.bright)
+    return of_127(min(level, 31)) if patched else min(level, 31)
+
+
+def of_127(level):  # the patch's: a level of 31 as the same part of 127
+    return 4 * level + level // 8
 
 
 def driver_packet(st, p):  # 0x8EEE: the USB driver's packets, for what the patch and the pads' colors depend on
@@ -1610,6 +1686,8 @@ def led_update(st, t):  # the LED update, after the firmware's
     bit = st.ticks >> 7 & 1
     if bit != st.s1 >> 7:
         st.s1 = (st.s1 + 1) & 0x7F | bit << 7
+        if st.startup and not st.s1 & 3:
+            st.enable |= 4  # the setup command of the pads' controller, to be sent again
     st.s0 = st.s0 & 0x3F | t['lb'] & 0xC0
     st.lb = t['lb']
     if t['lb'] & 0xC0 == 0x80 and half_now(st) and not st.enable & 8:  # in Platter Play they show its bends
@@ -1700,7 +1778,7 @@ def expected(steps, image, stock, own, drive):
             continue
         st.queued = []
         st.fr = 0
-        st.sent = None
+        st.sent, st.setup = None, 0
         if op in ('send', 'sendfw', 'sendbt', 'sendfader'):
             if a[1] == 0x31 or a[1] == DRIVER and op != 'sendfw':
                 sys.exit(f'no model for packets with header 0x{a[1]:02x}')
@@ -1724,8 +1802,10 @@ def expected(steps, image, stock, own, drive):
                 dispatcher(st, a[0], (4 if left > 3 else 4 + left, *data), send, patched)
         elif op == 'pads':
             for _ in range(8):
-                refresh_pad(st)
-            st.sent = [pad_output(st, level) for level in st.levels]
+                refresh_pad(st, patched)
+            st.sent = [pad_output(st, level, led, patched) for i in range(8)
+                       for led, level in enumerate((*st.levels[3 * i:3 * i + 3], getattr(st, f'other{i}')))]
+            st.setup = 0x7F00BE if patched else 0x1F00BE  # its first byte is the highest level
         elif op == 'consume':
             if st.event & 1:
                 st.event &= 0xFE
@@ -1773,7 +1853,7 @@ def expected(steps, image, stock, own, drive):
                 if st.enable & 8:  # Platter Play: its own colors (0x5890)
                     st.levels = [*bytes.fromhex(t['lv'].replace(',', ''))]
                 elif st.usb & 0x2002 == 0x2002 and st.md != 3:
-                    refresh_pad(st)
+                    refresh_pad(st, patched)
             if fn == SYSEX_PARSER and st.sxn == 0xFF:
                 st.sxn = 0
             if fn == LED_CALL | 0x10000:
@@ -1913,7 +1993,8 @@ def main():
     slow = sum(1 for t in values['patched'] if t['s0'] & 1)
     doubled = sum(1 for p, s in zip(values['patched'], values['stock']) if p['pd'] and p['pd'] == 2 * s['pd'])
     bent = sum(1 for t in values['patched'] if t['pb'] & 0x8000)
-    colored = sum(1 for s, a, b in zip(steps, traces['stock'], traces['patched']) if s[0] == 'pads' and a['sd'] != b['sd'])
+    colored = sum(1 for s, a, b in zip(steps, traces['stock'], traces['patched']) if s[0] == 'pads'
+                  and pads_text([of_127(x) for x in bytes.fromhex(a['sd'].replace(',', ''))]) != b['sd'])
     print(f'patched: press event differs from stock at {diffs} steps; {reports} reports queued; '
           f'16 2/3 at {slow} steps, the target period doubled at {doubled}; a MIDI pitch bend at {bent}; '
           f'the pads in other colors than the stock image at {colored}')

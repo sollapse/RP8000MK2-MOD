@@ -4,7 +4,7 @@ A patch for firmware 1.13 of the Reloop RP-8000 MK2 turntable. It lets MIDI
 start and stop the platter and set the torque, the brake time, the speed, the
 pitch fader's range and the pitch; the turntable reports these back over MIDI.
 It also adds a fourth speed, 16⅔ rpm, and a SysEx message that sets a pad's
-color from its red, green and blue.
+color from its red, green and blue, in 128 steps each.
 
 This project is not affiliated with or endorsed by Reloop. Installing modified
 firmware is at your own risk.
@@ -99,11 +99,10 @@ F0 7D 01 <deck> <note> <red> <green> <blue> F7
 ```
 
 - The deck is `01` to `04`; the message has no channel.
-- Red, green and blue go from `00` (0, off) to `7F` (127, full). The pads have
-  32 levels of each, so a color changes with every fourth value: 0 to 3 are
-  off, 4 to 7 the lowest level and 124 to 127 full.
-- `F0 7D 01 01 14 7F 28 00 F7`, for example, makes pad 1 of deck 1 orange: red
-  127, green 40 and blue 0.
+- Red, green and blue go from `00` (0, off) to `7F` (127, full). Every value is
+  a step of its own.
+- `F0 7D 01 01 14 7F 29 00 F7`, for example, makes pad 1 of deck 1 orange: red
+  127, green 41 and blue 0.
 - The turntable ignores a message of another length, or with another deck or
   note.
 
@@ -117,8 +116,8 @@ velocity = 16 × red + 4 × green + blue
 For orange, for example, mix full red with a little green: red 3, green 1 and
 blue 0 give 16 × 3 + 4 × 1 + 0 = 52. Note On, channel 6, note 20, velocity 52
 (`95 14 34` in hex) then makes pad 1 of deck 1 orange. Some other mixes, with
-the same colors for the SysEx message, where `28`, `50` and `7F` give levels 1,
-2 and 3:
+the same colors for the SysEx message, where `29`, `52` and `7F` are as bright
+as levels 1, 2 and 3:
 
 | Color  | Red | Green | Blue | Velocity | SysEx red, green, blue |
 |--------|-----|-------|------|----------|------------------------|
@@ -127,8 +126,8 @@ the same colors for the SysEx message, where `28`, `50` and `7F` give levels 1,
 | Green  | 0   | 3     | 0    | 12       | `00 7F 00`             |
 | Cyan   | 0   | 3     | 3    | 15       | `00 7F 7F`             |
 | Blue   | 0   | 0     | 3    | 3        | `00 00 7F`             |
-| Purple | 2   | 0     | 3    | 35       | `50 00 7F`             |
-| Pink   | 3   | 1     | 2    | 54       | `7F 28 50`             |
+| Purple | 2   | 0     | 3    | 35       | `52 00 7F`             |
+| Pink   | 3   | 1     | 2    | 54       | `7F 29 52`             |
 | White  | 3   | 3     | 3    | 63       | `7F 7F 7F`             |
 
 - Add 64 to the velocity for the same color at about a tenth of the brightness:
@@ -233,8 +232,8 @@ When a request does nothing:
 
 - The stock update file `RP8000mk2v113.bin` from Reloop, SHA-256
   `358140aa448d8f6bee4414fd455dd46b3107d282bb073d7455a4aa6ca4dbcd4a`. It is not
-  part of this repository. The build overwrites 80 of its bytes and adds the
-  patch, 1709 bytes, in flash that the stock file leaves erased.
+  part of this repository. The build overwrites 98 of its bytes and adds the
+  patch, 1825 bytes, in flash that the stock file leaves erased.
 - CMake 3.20 or later (3.21 for the presets), and Ninja or Make.
 - One Arm toolchain:
   - GNU: `arm-none-eabi-gcc` and its binutils, such as the `gcc-arm-none-eabi`
@@ -288,8 +287,8 @@ Cortex-M0+.
 
 - The stock file's SHA-256.
 - That each hook replaces the code it was written for: the 4 bytes of the
-  firmware's code at each of the eighteen calls, and the two words of its
-  table, listed in `cmake/update_file.cmake`.
+  firmware's code at each of the twenty-two calls, one instruction, and two
+  words of a table, all listed in `cmake/update_file.cmake`.
 - That the patch lies in erased flash within the range the update programs,
   0x4000-0x12FFF.
 - The checksum: the flash image's bytes sum to 0 mod 256, as in the stock file.
@@ -311,11 +310,11 @@ range as the stock file, so to go back, install the stock file the same way.
 ## How it works
 
 `src/midi_mod.s` is the patch, at 0x10C00 in flash that the stock file leaves
-erased. The firmware reaches it through eighteen `bl` instructions, each
+erased. The firmware reaches it through twenty-two `bl` instructions, each
 written over 4 bytes of its code, and through two entries of one of its
-tables. The patch keeps its state in seven bytes of RAM that the firmware never
-uses, and part of the pads' colors in rows of the firmware's color table that
-it only clears.
+tables. One more of its instructions gets another value. The patch keeps its
+state in seven bytes of RAM that the firmware never uses, and part of the
+pads' colors in places of the firmware's color table that it only clears.
 
 MIDI input:
 
@@ -345,19 +344,32 @@ MIDI input:
   pitch bend when the fader moves and then calls 0xB44C, as the firmware's
   handlers do.
 - SysEx message: the firmware has collected its first six bytes by the time its
-  last packet comes. `midi_in` checks them and stores the color, five bits each
-  of red, green and blue, in two bytes. The first takes the place where the
-  firmware keeps the velocity of the pad's Note On, and has bit 7 set, which no
-  velocity has; the second goes 64 bytes further on, into one of the rows that
-  the firmware only clears.
+  last packet comes. `midi_in` checks them and stores the color. Red takes the
+  place where the firmware keeps the velocity of the pad's Note On, and has bit
+  7 set, which no velocity has; green and blue go to two places that the
+  firmware only clears.
 
 Pad colors:
 
 - The firmware works out one pad's levels of red, green and blue at a time from
   its velocity (0x5FD8). The hook at 0x604A, where it reads the velocity, calls
   `pad_color`. For a color of the SysEx message, `pad_color` sets the pad's
-  levels itself, 0 to 31 at the brightness set in the LED CHECK; a level that
+  levels itself, 0 to 127 at the brightness set in the LED CHECK; a level that
   is not 0 stays at least 1. For a velocity the firmware goes on as before.
+- A second microcontroller drives the lights of the pads and of the pad mode
+  buttons. The firmware tells it the highest level with a command at power-on:
+  31, which the patch makes 127 (at 0x5648).
+- The firmware's own colors and lights keep their brightness: the hook at
+  0x563C, where a level goes out to that controller, turns the firmware's 0 to
+  31 into 0 to 127 and passes on the levels of the SysEx message's colors as
+  they are. It knows those by bit 7, which the firmware sets in its dim colors
+  too, to leave the brightness out. So the hooks at 0x6076, 0x6090 and 0x609E,
+  where the firmware works out a dim color, already turn its levels, 0 to 3,
+  into 0 to 12.
+- The firmware sends the command only once, less than a millisecond after
+  power-on, and does not repeat it if the controller misses it. The hook at
+  0x61DE, in the main loop, has it sent again every 64 ms for the first 1.5
+  seconds.
 
 Reports:
 
@@ -390,8 +402,8 @@ Reports:
 - The hooks at 0xC35A and 0xC6B6, where the 45 and 33 buttons have set the
   speed, turn 78 into 16⅔ when the speed before the buttons went down was 78,
   and end 16⅔ otherwise.
-- The hook at 0x61DE, in the main loop, calls the firmware's LED update, then
-  makes the 33 and 45 LEDs blink at 16⅔ outside Platter Play. The one at
+- The hook at 0x61DE also calls the firmware's LED update, then makes the 33
+  and 45 LEDs blink at 16⅔ outside Platter Play. The one at
   0x4A48, in the LED update, halves the period it compares for the Pitch
   Reset LED, and the one at 0xB8F8, in the strobe's function, sets the strobe
   to 50 Hz.
@@ -421,8 +433,8 @@ timer, so in both images one stand-in takes the ADC task's place and only
 counts its calls, and another takes the strobe timer's.
 
 A small harness (`harness.c`, `harness_asm.S`), built with the same toolchain,
-feeds the firmware 1948 USB-MIDI packets, button presses, dial and fader
-readings and main loop calls in 2226 steps, and reports the firmware's state
+feeds the firmware 2080 USB-MIDI packets, button presses, dial and fader
+readings and main loop calls in 2827 steps, and reports the firmware's state
 after each. Where the patched firmware does by MIDI what the stock firmware
 does with the 33 and 45 buttons or the 8% and 16% buttons, the stock firmware
 gets the press of the buttons. Where the patched firmware takes the pitch from
@@ -452,11 +464,15 @@ same target speed, and the stock firmware works out the speed from them.
   over and the startup timer; and, in the patched firmware alone, the value
   in each direction at ±8% that rounds down from just under half a step,
   whose target speed the fader cannot give;
-- the pads' colors by the SysEx message, and what the firmware then sends to
-  the pads: every value of each color, every note on all four decks and in
-  every pad mode, with and without SHIFT, every setting of the brightness, the
-  message and Note On replacing each other, other packets between the message's
-  own, and the colors cleared when the computer disconnects;
+- the pads' colors by the SysEx message and by Note On, and what the firmware
+  then sends to the pads: every value of each color, every velocity, every note
+  on all four decks and in every pad mode, with and without SHIFT, every
+  setting of the brightness, the message and Note On replacing each other,
+  other packets between the message's own, and the colors cleared when the
+  computer disconnects;
+- the lights of the pad mode buttons and the LED CHECK, as bright as in the
+  stock firmware, and the command with the highest level, repeated at power-on
+  only;
 - the reports: none before a computer connects, all three when it connects and
   after CC 87, each one when it changes, none while the output queue is busy,
   and the queue wrapping round;

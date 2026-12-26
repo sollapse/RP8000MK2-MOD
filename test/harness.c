@@ -8,14 +8,14 @@
    table at 0x10A8C); and the function the main loop calls at 0x61F2, which is
    the ADC task in the stock image and the patch's report task in the patched
    one; the button task at 0xBEF0; the refresh of the pads' levels at 0x5FD8,
-   and 0x55E8, which gives what goes to the pads' controller for a level; and,
-   at another call that the patch takes over, the function called there, so that
-   each image runs its own. The ADC task drives the ADC, which the board does
-   not have: in both images run_tests.py puts a stand-in at 0xB650 that counts
-   its calls in adc_task_calls. The strobe's timer is not RAM on QEMU's board,
-   so the strobe's step at 0xB8F8 is run with a stand-in for it. The harness
-   prints one line per step through semihosting. Unaligned accesses trap, as
-   they do on the Cortex-M0+. */
+   and 0x55E8, which gives what goes to the pads' controller for a level, and
+   its setup command; and, at another call that the patch takes over, the
+   function called there, so that each image runs its own. The ADC task drives
+   the ADC, which the board does not have: in both images run_tests.py puts a
+   stand-in at 0xB650 that counts its calls in adc_task_calls. The strobe's
+   timer is not RAM on QEMU's board, so the strobe's step at 0xB8F8 is run with
+   a stand-in for it. The harness prints one line per step through semihosting.
+   Unaligned accesses trap, as they do on the Cortex-M0+. */
 #include <stdint.h>
 
 /* The steps, one word for the operation and then its arguments, up to OP_END;
@@ -64,6 +64,7 @@ extern volatile uint32_t adc_task_calls; /* harness.ld */
 #define EVENT        0x20000BF1u   /* panel state + 0x29, bit 0 START/STOP pressed, bit 2 45, bit 6 33 */
 #define HELD         0x20000BF2u   /* panel state + 0x2A: the buttons down, bit 2 45, bit 6 33 */
 #define LEVELS       0x20000C1Eu   /* 4 bytes for each of the 8 pads: its red, green and blue, and another LED */
+#define PAD_NEXT     0x20000C3Fu   /* the pad whose levels go to the controller next, or 0x8F: its setup command */
 #define LEDS         0x20000C4Bu   /* bit 7 33, bit 6 45, bit 1 Pitch Reset */
 #define MODE         0x20000C4Du   /* display mode: 5 torque, 6 brake time */
 #define TIMEOUT      0x20000C52u   /* 16 bits, the display mode's */
@@ -97,7 +98,8 @@ extern uint32_t fw_result, fw_out[4], fw_args[2];
 /* The strobe's timer, TPM1, as far as 0xB890 uses it: +8 MOD, +0x10 C0V. */
 static volatile uint32_t tpm[5];
 static uint32_t step_result; /* the r0 of a call step */
-static uint8_t sent[24];     /* what a pads step's firmware gives for red, green and blue of the pads, */
+static uint8_t sent[32];     /* what a pads step's firmware gives for the pads' LEVELS, */
+static uint32_t setup;       /* and for the setup command's three bytes, */
 static int pads_sent;        /* in a pads step */
 
 static void sh_write0(const char *s)
@@ -139,11 +141,11 @@ static void put_field(const char *name, uint32_t v, int digits)
   put_hex(v, digits);
 }
 
-/* Red, green and blue of each of the 8 pads. */
-static void put_pads(const uint8_t *v)
+/* The first n of LEVELS' bytes for each of the 8 pads. */
+static void put_pads(const uint8_t *v, uint32_t n)
 {
-  for (uint32_t i = 0; i < 24; ++i) {
-    if (i && i % 3 == 0)
+  for (uint32_t i = 0; i < 8 * n; ++i) {
+    if (i && i % n == 0)
       put_str(",");
     put_hex(v[i], 2);
   }
@@ -173,7 +175,7 @@ static uint8_t is_shown[FW_RAM_END - FW_RAM_START]; /* shown(), for each byte of
    colors and levels. */
 static int shown(uint32_t a)
 {
-  return a == EVENT || a == MOTOR || a == PANEL22 || a == CC0 || a == CC1 || a == ACT_A || a == ACT_B ||
+  return a == EVENT || a == MOTOR || a == PANEL22 || a == ENABLE || a == CC0 || a == CC1 || a == ACT_A || a == ACT_B ||
          a == MODE || (a >= TIMEOUT && a < TIMEOUT + 2) || (a >= IDLE && a < IDLE + 2) ||
          (a >= TORQUE_POS && a < TORQUE_POS + 2) || (a >= BRAKE_POS && a < BRAKE_POS + 2) ||
          (a >= TORQUE && a < REPORTED + 2) || (a >= RATE && a < ADC_PERIOD + 4) || (a >= QUEUE && a <= QUEUE_READ) ||
@@ -252,10 +254,11 @@ static void trace(uint32_t step, uint32_t regs)
   uint8_t level[24];
   for (uint32_t i = 0; i < 24; ++i)
     level[i] = B(LEVELS + i / 3 * 4 + i % 3);
-  put_pads(level);
+  put_pads(level, 3);
+  put_field("su", setup, 6);
   put_str(" sd=");
   if (pads_sent)
-    put_pads(sent);
+    put_pads(sent, 4);
   else
     put_str("-");
   /* the packets queued since the last trace */
@@ -314,6 +317,7 @@ void harness_main(void)
   for (uint32_t step = 0;; ++step) {
     step_result = 0;
     pads_sent = 0;
+    setup = 0;
     switch (*p++) {
     case OP_END:
       sh_write0("END\n");
@@ -493,14 +497,21 @@ void harness_main(void)
       trace(step, regs);
       break;
     }
-    case OP_PADS: { /* the refresh of all 8 pads, one a call, then what goes to their controller */
+    case OP_PADS: { /* the refresh of all 8 pads, one a call, then what goes to their controller: levels, setup */
       uint32_t regs = 0;
       for (uint32_t i = 0; i < 8; ++i)
         regs |= call_firmware(0, 0, PAD_REFRESH);
-      for (uint32_t i = 0; i < 24; ++i) {
-        regs |= call_firmware(i / 3, i % 3, PAD_OUTPUT);
+      for (uint32_t i = 0; i < 32; ++i) {
+        regs |= call_firmware(i / 4, i % 4, PAD_OUTPUT);
         sent[i] = (uint8_t)fw_result;
       }
+      uint8_t next = B(PAD_NEXT);
+      B(PAD_NEXT) = 0x8F;
+      for (uint32_t i = 0; i < 3; ++i) {
+        regs |= call_firmware(0, i, PAD_OUTPUT);
+        setup = setup << 8 | (uint8_t)fw_result;
+      }
+      B(PAD_NEXT) = next;
       pads_sent = 1;
       trace(step, regs);
       break;

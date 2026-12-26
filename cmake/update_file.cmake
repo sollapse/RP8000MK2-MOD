@@ -24,13 +24,18 @@ set(IMAGE_SIZE 131072)
 set(PROGRAMMED_START 16384)
 set(PROGRAMMED_END 77824)
 # The hooks: each one's address and the stock bytes it replaces, with a bl but
-# for the last, which replaces two words of a table. The patch is the one other
-# part of the patch-only link, and update_file.ld places the parts in address
-# order.
+# for 0x5648, one instruction, and the last, two words of a table. The patch is
+# the one other part of the patch-only link, and update_file.ld places the parts
+# in address order.
 set(HOOKS
   0x4a48 6c4a906c   # ldr r2, [pc, #0x1b0]; ldr r0, [r2, #0x48], in the LED update
+  0x563c c3b21f2b   # uxtb r3, r0; cmp r3, #0x1f, in 0x55e8 (what goes to the pads' controller)
+  0x5648 1f20       # movs r0, #0x1f (the highest level, in the controller's setup command), in 0x55e8
   0x5cca fcf7cbfc   # bl 0x2664 (a Platter Play note's period), in 0x5c64
   0x604a 9778224c   # ldrb r7, [r2, #2]; ldr r4, [pc, #0x88], in 0x5fd8 (the refresh of a pad)
+  0x6076 fcf7f5fa   # bl 0x2664 (a dim color's red), in 0x5fd8
+  0x6090 fcf7e8fa   # bl 0x2664 (its green), in 0x5fd8
+  0x609e fcf7e1fa   # bl 0x2664 (its blue), in 0x5fd8
   0x61de fef77bfb   # bl 0x48d8 (the LED update), in the main loop
   0x61f2 05f02dfa   # bl 0xb650 (the ADC task), in the main loop
   0x7812 354b364c   # ldr r3, [pc, #0xd4]; ldr r4, [pc, #0xd8], where 0x761c's report of the speed begins
