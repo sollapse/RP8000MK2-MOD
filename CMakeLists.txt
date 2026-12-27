@@ -1,7 +1,11 @@
 # Builds the Reloop RP-8000 MK2 firmware 1.13 update file with MIDI control of
-# START/STOP, torque, brake time, speed, pitch, the pitch fader's range and the
-# pads' colors, and a fourth speed of 16 2/3 rpm (src/midi_mod.s), from the stock
-# update file RP8000mk2v113.bin; see README.md.
+# START/STOP, speed, pitch, the pitch fader's range and the pads' colors, a
+# fourth speed of 16 2/3 rpm (src/midi_mod.s), MIDI control of torque, brake
+# time and more, whose options the turntable stores (src/settings.c,
+# src/settings.s), and a control of the motor that brakes and starts quicker,
+# holds the stopped platter, lets a hand start it and moves it by MIDI
+# (src/motor.c, src/motor.s), from the stock update file RP8000mk2v113.bin; see
+# README.md.
 #
 # Any GNU-compatible Arm toolchain that assembles for the Cortex-M0+ works. Pick
 # one with a preset (CMakePresets.json) or a toolchain file from cmake/:
@@ -43,7 +47,7 @@ project(RP8000mk2v113_midi_mod LANGUAGES ASM)
 set(STOCK_SHA256 358140aa448d8f6bee4414fd455dd46b3107d282bb073d7455a4aa6ca4dbcd4a)
 # The update file last tested on the turntable; the build says whether its
 # output is the same.
-set(TESTED_SHA256 a6df86700e0306479916912de560728d73a50962d0f66decb14ca015a1df6c00)
+set(TESTED_SHA256 f5b103ba86945a3f3d19683bd6410f793716f6bb27dd747aff35f7d9704c4ea6)
 set(OUTPUT_FILE "${CMAKE_CURRENT_BINARY_DIR}/RP8000mk2v113_midi-mod.bin")
 set(CPU_FLAGS -mcpu=cortex-m0plus -mthumb)
 
@@ -103,7 +107,18 @@ set(link_flags ${CPU_FLAGS} ${target_flag} -nostdlib)
 set(src "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
 # The patch's code, used by both links.
-add_library(patch OBJECT src/midi_mod.s)
+add_library(patch OBJECT src/firmware.s src/midi_mod.s src/motor.s src/motor.c src/settings.s src/settings.c)
+# The C is compiled by the toolchain's compiler driver as the assembly is, for the
+# least code: GCC has -Oz from version 12 on.
+set(least -Oz)
+if(CMAKE_ASM_COMPILER_ID STREQUAL "GNU")
+  execute_process(COMMAND "${CMAKE_ASM_COMPILER}" -dumpversion OUTPUT_VARIABLE version OUTPUT_STRIP_TRAILING_WHITESPACE)
+  if(version VERSION_LESS 12)
+    set(least -Os)
+  endif()
+endif()
+set_source_files_properties(src/motor.c src/settings.c PROPERTIES LANGUAGE ASM
+  COMPILE_OPTIONS "${least};-std=gnu11;-ffreestanding;-fno-builtin;-fomit-frame-pointer;-fno-jump-tables;-Wall;-Wextra")
 target_compile_options(patch PRIVATE ${CPU_FLAGS})
 
 # The patch alone, at its flash addresses.

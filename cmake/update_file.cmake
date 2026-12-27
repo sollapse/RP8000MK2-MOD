@@ -1,10 +1,11 @@
 # Run by CMakeLists.txt in script mode (cmake -P), with
 #   STOCK      the stock update file RP8000mk2v113.bin
-#   PATCH_HEX  the patch-only link as Intel HEX: the hooks (see HOOKS below) and
-#              the patch (code, then the checksum byte 0xFF)
+#   PATCH_HEX  the patch-only link as Intel HEX: the hooks (see HOOKS below),
+#              the functions in place of unused ones (see SPARE), and the patch
+#              (code, then the checksum byte 0xFF)
 # and either
 #   MODE=generate OUT=<update_file.s>
-#     checks the stock file and where the hooks and the patch go, works out the
+#     checks the stock file and where the patch's parts go, works out the
 #     checksum byte, and writes the assembly for the final link: the stock file
 #     in pieces around the patch's sections (.incbin) and the checksum byte;
 # or
@@ -24,11 +25,16 @@ set(IMAGE_SIZE 131072)
 set(PROGRAMMED_START 16384)
 set(PROGRAMMED_END 77824)
 # The hooks: each one's address and the stock bytes it replaces, with a bl but
-# for 0x5648, one instruction, and the last, two words of a table. The patch is
-# the one other part of the patch-only link, and update_file.ld places the parts
-# in address order.
+# for 0x53c8 and 0x5648, one instruction each, 0x428c and 0xb960 to 0xb970, words, and the last,
+# two words of a table. The patch is the one other part of the patch-only link,
+# and update_file.ld places the parts in address order.
 set(HOOKS
+  0x428c 1c0c0020   # .word 0x20000c1c, in 0x4204 (where the segments of the LEDs' rows are)
+  0x42a2 fff7a5fffff799ff  # bl 0x41f0; bl 0x41dc (the LEDs' rows off), in 0x4294 (the rows, in the main loop)
+  0x42ea 2b4b       # ldr r3, [pc, #0xac], in 0x4294 (where the next row begins)
   0x4a48 6c4a906c   # ldr r2, [pc, #0x1b0]; ldr r0, [r2, #0x48], in the LED update
+  0x4c54 271c3137   # adds r7, r4, #0; adds r7, #0x31, in the LED update (where the display begins)
+  0x53c8 3bd1       # bne 0x5442, in the LED update (the display modes after 6, which nothing sets)
   0x563c c3b21f2b   # uxtb r3, r0; cmp r3, #0x1f, in 0x55e8 (what goes to the pads' controller)
   0x5648 1f20       # movs r0, #0x1f (the highest level, in the controller's setup command), in 0x55e8
   0x5cca fcf7cbfc   # bl 0x2664 (a Platter Play note's period), in 0x5c64
@@ -37,13 +43,31 @@ set(HOOKS
   0x6090 fcf7e8fa   # bl 0x2664 (its green), in 0x5fd8
   0x609e fcf7e1fa   # bl 0x2664 (its blue), in 0x5fd8
   0x61de fef77bfb   # bl 0x48d8 (the LED update), in the main loop
+  0x61ea 04f03ffe   # bl 0xae6c (the motor), in the main loop
   0x61f2 05f02dfa   # bl 0xb650 (the ADC task), in the main loop
+  0x63c6 00f0e3f8   # bl 0x6590 (loads the settings), at power-on
+  0x674e fbf791fa   # bl 0x1c74 (programs the flash memory), in 0x6674 (stores the settings)
+  0x676c fbf782fa   # bl 0x1c74, there, for the second sector
   0x7812 354b364c   # ldr r3, [pc, #0xd4]; ldr r4, [pc, #0xd8], where 0x761c's report of the speed begins
   0x7840 fff776fe   # bl 0x7530 (note 3's Note On), in 0x761c's report of the speed
+  0x89b4 fef7bafc   # bl 0x732c (the options menu's pads), in 0x894c
   0x8ea2 824c0190   # ldr r4, [pc, #0x208]; str r0, [sp, #4], in the MIDI packet dispatcher
+  0x9de0 40237355   # movs r3, #0x40; strb r3, [r6, r5], in 0x921e (the options menu drops the dial's turn)
+  0xaf0a fff731ff   # bl 0xad70 (the brake), in the motor's routine 0xae6c
+  0xaf10 fff77eff   # bl 0xae10 (the motor off), in 0xae6c
+  0xaf60 01f094fc   # bl 0xc88c (the ramps of the brake time), in 0xae6c
+  0xaf66 fff7effd   # bl 0xab48 (the regulation), in 0xae6c
+  0xafec fff798fa   # bl 0xa520 (full drive by the Hall sensors), in 0xae6c
+  0xb04c fff718fa   # bl 0xa480 (the first of the motor's phases), in 0xae6c
   0xb57a 2a4d211c   # ldr r5, [pc, #0xa8]; adds r1, r4, #0, in 0xb44c (the target speed in r4)
   0xb582 f7f76ff8   # bl 0x2664 (the target period), in 0xb44c
-  0xb8f8 9968194a   # ldr r1, [r3, #8]; ldr r2, [pc, #0x64], in the strobe's 0xb890
+  0xb8be 9968274b   # ldr r1, [r3, #8]; ldr r3, [pc, #0x9c], in the strobe's 0xb890
+  0xb8f8 9968194a   # ldr r1, [r3, #8]; ldr r2, [pc, #0x64], there
+  0xb908 9968174a   # ldr r1, [r3, #8]; ldr r2, [pc, #0x5c], there
+  0xb960 30750000   # .word 30000, 22222 (0xb968) and 12816 (0xb970), the strobe's rates, there
+  0xb968 ce560000
+  0xb970 10320000
+  0xbd3a faf703fc   # bl 0x6544 (the settings of a new turntable), in 0xbba4
   0xbe00 0b4b9a64   # ldr r3, [pc, #0x2c]; str r2, [r3, #0x48], in 0xbdd4 (a Platter Play bend's end)
   0xbe90 9364134b   # str r3, [r2, #0x48]; ldr r3, [pc, #0x4c], in 0xbe34 (a bend up)
   0xbecc 9364044b   # str r3, [r2, #0x48]; ldr r3, [pc, #0x10], in 0xbe34 (a bend down)
@@ -51,7 +75,44 @@ set(HOOKS
   0xc35a fff777f8   # bl 0xb44c, the 45 button
   0xc6b6 fef7c9fe   # bl 0xb44c, the 33 button
   0xc73c f5f792ff   # bl 0x2664 (the ramp's period), in 0xc708
+  0xcbe6 f9f7cbfa   # bl 0x6180 (a countdown), in 0xcbc0, the timer's interrupt handler
+  0xcdce fff733ff   # bl 0xcc38 (an edge of the encoder), in its interrupt handler 0xcd74
+  0xcdfc fff71cff   # bl 0xcc38 (an edge of its other signal), in 0xcd74
   0x10a94 49b6000041b60000)  # .word 0xb649, 0xb641: the ADC task's handlers for the pitch fader's halves
+# The places of functions that nothing in the firmware calls or points to, or
+# only what the patch replaces (0xb640, two functions, by the hook at 0x10a94,
+# and 0xf93c by the one at 0xf9a0), and that the patch does not call itself, and
+# 0x5444, the part of the LED update for display modes that nothing sets: each
+# one's address (a multiple of 4) and its size. A part of the patch there
+# replaces as many of its bytes as it has.
+set(SPARE
+  0x43e8 76
+  0x5444 230
+  0x6118 68
+  0x6c1c 60
+  0x6ff0 36
+  0x7bb8 32
+  0xb640 16
+  0xd3a0 122
+  0xd448 82
+  0xd638 100
+  0xd6c0 132
+  0xd784 52
+  0xd920 36
+  0xd960 46
+  0xdc24 82
+  0xdfec 48
+  0xe2ac 16
+  0xe304 36
+  0xe370 74
+  0xe460 184
+  0xe66c 56
+  0xf078 24
+  0xf0a8 164
+  0xf80c 132
+  0xf8b4 136
+  0xf93c 24
+  0xf9a0 244)
 
 function(fail)
   if(MODE STREQUAL "verify" AND IN)
@@ -180,6 +241,7 @@ foreach(run IN LISTS runs)
   math(EXPR offset "${HEAD} + ${at}")
   file(READ "${STOCK}" old OFFSET ${offset} LIMIT ${run_size} HEX)
   list(FIND HOOKS ${at_x} i)
+  list(FIND SPARE ${at_x} j)
   math(EXPR odd "${i} % 2")
   if(i GREATER_EQUAL 0 AND odd EQUAL 0)
     math(EXPR i "${i} + 1")
@@ -192,9 +254,16 @@ foreach(run IN LISTS runs)
     endif()
     math(EXPR hooks_found "${hooks_found} + 1")
     list(APPEND kinds hook)
+  elseif(j GREATER_EQUAL 0)
+    math(EXPR j "${j} + 1")
+    list(GET SPARE ${j} room)
+    if(run_size GREATER room)
+      fail("the patch-only link puts ${run_size} bytes at ${at_x}, a place of ${room} in SPARE")
+    endif()
+    list(APPEND kinds spare)
   else()
     if(NOT patch STREQUAL "")
-      fail("the patch-only link has parts at ${patch_x} and ${at_x} at no hook's address in HOOKS: "
+      fail("the patch-only link has parts at ${patch_x} and ${at_x} at no address in HOOKS or SPARE: "
            "only one can be the patch")
     endif()
     set(patch ${at})
@@ -217,11 +286,11 @@ endforeach()
 list(LENGTH HOOKS n)
 math(EXPR n "${n} / 2")
 if(patch STREQUAL "")
-  fail("the patch-only link has no part besides the hooks: no patch")
+  fail("the patch-only link has no part besides those in HOOKS and SPARE: no patch")
 endif()
 string(REPEAT "ff" ${patch_size} erased)
 if(NOT patch_old STREQUAL erased)
-  fail("the patch-only link's part at ${patch_x} (${patch_size} bytes) is at no hook's address in HOOKS, "
+  fail("the patch-only link's part at ${patch_x} (${patch_size} bytes) is at no address in HOOKS or SPARE, "
        "and as the patch it does not lie in erased flash")
 endif()
 if(NOT placeholder STREQUAL "ff")
@@ -316,7 +385,7 @@ elseif(MODE STREQUAL "verify")
       string(APPEND expected "${checksum_byte}")
       list(APPEND changed "${to_x}-${to_last} (patch, checksum byte ${checksum_x})")
     else()
-      list(APPEND changed "${to_x}-${to_last} (hook)")
+      list(APPEND changed "${to_x}-${to_last} (${kind})")
     endif()
     set(from ${to_end})
   endforeach()

@@ -1,0 +1,393 @@
+/* The settings: what Control Change 85 to 91 and notes 15 and 16 set, the reports of it, and the patch's own options, which
+   the turntable stores with the firmware's.
+
+   Each message is on the deck's channel (midi_mod.s); a value above 127 counts as 127.
+     Control Change 85  the torque, and
+     Control Change 86  the brake time, both as the dial's position from the left stop (0) to the right stop (127).
+     Control Change 87  any value: all settings are to be reported.
+     Control Change 88  the speed, by the value's quarter: 0-31 16 2/3 rpm, 32-63 33 1/3, 64-95 45, 96-127 78.
+     Control Change 89  the platter lock, likewise: 0-31 off, 32-63 soft, 64-95 medium, 96-127 firm.
+     Control Change 90  the platter's place. While note 16 is held, the first value stands for where the platter is, and the
+                        later ones move it from there. Without the note it moves the stopped platter only: 64 leaves the
+                        platter alone, 0-63 is behind it and 65-127 ahead of it.
+     Control Change 91  how far 90 moves the platter from 0 to 127: 0 to 180 degrees.
+     Note 15            auto start, a hand starts the platter: a Note On with a velocity above 0 switches it on, one with
+                        velocity 0 or a Note Off switches it off.
+     Note 16            held, likewise: the motor takes the platter, playing or stopped, for 90 to move it. When the note ends,
+                        the platter plays on from where it is, or stays there.
+   motor.c does what 89 to 91 and the notes say, and the calibration.
+
+   The dials. A dial's position is its reading (0-1023) as the firmware's scale function puts it on 0-127: (reading - 5) *
+   127 / 1010 rounded down, a reading below 5 counting as 5 and one above 1015 as 1015. A message writes the lowest reading
+   whose position is the value where the ADC task's filter leaves the dial's reading, and calls the dial's own handler. That
+   does what it does when the dial is turned there: it sets the motor's torque limit (ADC+0x22), or the brake time (ADC+0x25,
+   in tenths) and its ramp, shows the value on the display for as long as for the dial, and sets the firmware's own Control
+   Change 0 or 1. The filter keeps the dial's own smoothed reading (ADC+0xC, ADC+0x10), so the dial takes over again once
+   that moves, which takes a reading more than 2 away from it. Neither setting is stored: at power-on the dials apply.
+
+   The reports go out on the same channel: Control Change 85, 86 and 88 to 91, the quarters as 0, 32, 64 or 96, and note 15
+   as a Note On with velocity 127 or 0. All go out when a computer connects to the USB MIDI port and after Control Change 87,
+   and each one whenever its setting changes, by MIDI or on the turntable. Only a Control Change 90 is not sent back, and note
+   16 not at all, but the turntable sends 64 when it lets go by itself of a platter that 90 has without the note. When a
+   message asks for what the turntable does not do, it reports the setting as it is. A message that changes nothing sends
+   nothing, so the reports played back to the turntable cannot start a loop. With the firmware's option 1 off there are no
+   reports.
+   - Like the firmware's own Control Change 0 and 1, a report waits until the USB-MIDI output queue is empty, so a dial that
+     is turned quickly reports its latest value rather than every step. Only every eighth pass of the main loop, each
+     millisecond or so, looks for changes, which leaves more time for the motor's control.
+   - The torque's is the value that its handler sets for the firmware's Control Change 0 (PKT+0x607). The brake time's is
+     worked out from the reading, as the value that its handler sets for Control Change 1 (PKT+0x609) is 0 when the dial last
+     moved while the platter ran.
+   - Until a computer connects (PKT+0xE bit 1, which the firmware sets on the USB driver's packet 30 00 00 02 and clears on
+     30 01 00 01), the firmware drops what is queued. On 30 01 00 02 the driver starts again and the bit stays: then Control
+     Change 87 asks for the reports.
+   - Control Change 87 also has the firmware send its pitch bend again, as it does when the deck changes: the value last sent
+     (PKT+0x60E) is made to differ from the one to send (PKT+0x60C). The firmware sends it, as its other reports, only while
+     PKT+0x10 & 0x180 enables them, and not in Platter Play.
+
+   The options menu is the firmware's (Custom Firmware Modes: SHIFT and LOOP held down at power-on). The pads show its eight
+   options, green for on, red for off, and a pad changes its option. The dial turned clockwise shows the patch's, turned back
+   the firmware's again:
+     pad 1, option 9:  the platter lock. Each press goes on from off to soft, medium, firm and off again: red, green, blue,
+                       white.
+     pad 2, option 10: auto start.
+     pad 3, option 11: 16 2/3 rpm.
+     pad 4, option 12: the motor's calibration, green once it is done. A press starts the platter; it turns 40 times at 78 rpm,
+                       then 16 times at 16 2/3, and stops twelve times, from each speed with each strength of the lock; after
+                       the first six stops the motor turns it a little forwards and back. Another press, START/STOP or LOOP
+                       ends that early; before the first stop, what the last calibration has measured stays. It is made with
+                       nothing on the platter but the slipmat, and not while the motor is switched off: then a press only
+                       makes the display say OFF.
+     pad 5, option 13: whenever the speed changes, by the buttons or by MIDI, the display shows it for 2 s: 16, 33, 45 or 78.
+   The display says which options the pads show, 1-8 or 9-13, for 1.5 s what a press has set, and during a calibration how
+   many turns, and after them stops, are left. A change takes effect at once. LOOP leaves the menu, and the firmware stores
+   its options and, through store_options(), these and what the calibration has measured.
+
+   Outside the menu the display says CAL, in place of the pitch, while the platter first plays forwards after power-on and
+   motor.c finds its angle again, which it needs for what the calibration has measured.
+
+   An option that is off stays off for MIDI and the buttons too: Control Change 89, note 15, and 16 2/3 rpm by Control Change
+   88 or the speed buttons. While it is on, MIDI changes the lock and auto start until the turntable is switched off;
+   at power-on both are as the options say. */
+
+typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32;
+
+#define CODE static __attribute__((section(".patch"), noinline))
+#define SPARE(at) static __attribute__((section(".spare." at), noinline)) /* the place of a function that nothing calls */
+#define CALLED __attribute__((section(".patch"), used)) void
+#define CALLED_AT(at) __attribute__((section(".spare." at), used)) void
+#define BYTE(a) (*(volatile u8 *)(a))
+#define HALF(a) (*(volatile u16 *)(a))
+#define WORD(a) (*(volatile u32 *)(a))
+
+enum {
+  ADC = 0x20000448,       /* the dials' readings, 0-1023, 16 bits: +0xE torque, +0x12 brake time */
+  PKT = 0x20000524,       /* +0xE bit 1 a computer is connected, bit 2 the options menu; +0x11 the firmware's options: bit 0 it
+                             reports by MIDI, bit 4 the speed buttons select 78; +0x1E9, +0x1EA the USB-MIDI output queue's
+                             write and read index; +0x602 the dial, 0x40 not turned, above it clockwise; +0x607 the
+                             torque's position, 0-127; +0x60C the pitch bend to report, +0x60E the one last sent */
+  SPEED = 0x20000B91,     /* the patch's speed state (midi_mod.s) */
+  PANEL = 0x20000BC8,     /* +7 the pads that have been pressed: bit 7 pad 1, bits 0 to 3 pads 2 to 5 */
+  PANEL20 = 0x20000BE8,   /* +0 the speed: bit 3 33 1/3, bit 2 45, bit 1 78; +1 bit 0 the motor runs; +4 bit 0 START/STOP drives
+                             the motor; +9 bit 0 START/STOP was pressed; +0xA the buttons that are down: bit 2 45, bit 6 33 */
+  DISPLAY = 0x20000C1C,   /* +2 the pads' red, green, blue and one more LED, 0-31; +0x2B the four digits; +0x3E bit 0 set
+                             while the display does not show the pitch */
+  DIGITS = 0xFC54,        /* the segments of 0 to 9 */
+  FINDING = 0x1FFFF446,   /* above 0, signed, while motor.c finds the platter's angle again: `changes` there */
+  STORED = 0x1F8E4,       /* in the flash memory: what is KEPT, after the firmware's settings, which it keeps twice, */
+  SECOND = 0x400          /* the second time this far behind */
+};
+
+/* The firmware's functions; firmware.s says where they are. */
+#define DIAL(i) ((void (*)(void))((i) * (0xB31C - 0xB264) + 0xB264 + 1)) /* the dials' handlers, 0 the torque's, 1 the brake's, */
+void ADC_TASK(void);                   /* what calls them, */
+u32 SCALE(u32 reading, u32 to);        /* and the scale of a reading */
+u32 UDIV(u32 a, u32 b);
+void SET_SPEED(void);                  /* the motor's speed and the display, from the speed byte */
+void MIDI_OUT(u32 message, u32 value); /* sends the status and data 1, and data 2 */
+void LOAD(void);                       /* the stored settings, */
+void DEFAULTS(void);                   /* or those of a new turntable */
+void PROGRAM(u32 to, const void *from, u32 bytes); /* the flash memory */
+void MENU_COLORS(void);                /* the menu's pads */
+
+/* In midi_mod.s and settings.s. */
+u32 speed_index(void);                 /* the speed: 0 16 2/3, 1 33 1/3, 2 45, 3 78 */
+void select_speed(u32 index);
+void speed_state(void);
+extern const u8 menu_texts[8][4];
+
+/* In memory that the firmware does not use, nor clears. motor.c uses it too. */
+struct own {
+  u8 options;                          /* bits 0-1 the platter lock, 0 off, 1 soft, 2 medium, 3 firm; bit 2 a hand starts the
+                                          platter; bit 3 16 2/3 rpm is off; bit 5 the motor has been calibrated; bit 6 the
+                                          display shows a new speed; bit 4 said that there is a calibration when that
+                                          measured less, and does not count any more */
+  u8 now[8];                           /* the settings as they are now, in the form in which they are reported: Control Change 85
+                                          to 91, by their number - 85, 87 being none, and note 15 */
+  u8 told[8];                          /* as they were last reported, 0xFF for not yet */
+  u8 guide;                            /* how many steps of Control Change 90 the platter is to be ahead of where it was taken, a
+                                          signed number, or NOWHERE: the motor does not take it, or lets go of it */
+  u8 guided;                           /* 1 while the motor has it so; 2 the motor is to take it anew, where it is */
+  u8 held;                             /* note 16 is held */
+  u8 from;                             /* the value of Control Change 90 for the place where the platter was taken: 64, or the first
+                                          one since note 16, + 128; 0 while that is still to come */
+  u8 connected;                        /* not 0 while a computer is connected, as last seen */
+  u8 page, text, text_time;            /* the menu's page, 0 or 1; what the display shows for a while, one of menu_texts or a
+                                          number above 7; for how much longer, in 10 ms */
+  u8 left;                             /* the turns, and after them the stops, until the calibration is done, 0 for none */
+  u8 pass;                             /* counts the main loop's passes: the reports are due in every eighth */
+  u8 row;                              /* what the rows of LEDs show, for next_row in motor.s: the first, */
+  u32 rows[5];                         /* the next four; byte 4 the row that is lit; byte 18 the sixth */
+};
+#define OWN ((volatile struct own *)0x1FFFF400)
+#define KEPT ((u32 *)0x1FFFF580)       /* what is stored: a word for the options, then what motor.c has measured, 43 in all;
+                                          motor.c goes on from there */
+enum { MAY_START = 4, NO_16 = 8, SHOW_SPEED = 64, NEW = 0 };
+enum { TORQUE, BRAKE, ALL, RPM, LOCK, PLACE, ARC, BY_HAND, HOLD }; /* what setting() sets; up to BY_HAND, the places in `now` */
+enum { NOWHERE = 128, TURNS = 68 };
+
+SPARE("dfec") void apply(u32 options) {
+  OWN->options = options;
+  OWN->now[LOCK] = options << 5 & 0x60;
+  OWN->now[BY_HAND] = options & MAY_START ? 127 : 0;
+  if (options & NO_16 && speed_index() == 0) select_speed(1);
+}
+
+/* All settings are to be reported. */
+SPARE("d638") void forget(void) {
+  for (u32 i = 0; i < 8; ++i) OWN->told[i] = 0xFF;
+}
+
+/* How the options are stored: so that neither erased memory nor anything else passes for them. */
+SPARE("e2ac") u32 stored(u32 options) {
+  return 0x5AA50000 | (options ^ 0xFF) << 8 | options;
+}
+
+/* At power-on, in place of the firmware's loading of its settings. */
+CALLED load_options(void) {
+  const u32 *from = (const u32 *)STORED;
+  u32 *to = KEPT, options;
+  LOAD();
+  if (*from != stored(*from & 127)) from += SECOND / 4;
+  while (to < KEPT + 43) *to++ = *from++;
+  options = *KEPT;
+  if (options != stored(options & 127)) options = NEW;
+  speed_state(); /* the speed at power-on is no change */
+  forget();
+  OWN->now[ALL] = 0xFF; /* never reported */
+  OWN->now[ARC] = OWN->from = 64;
+  OWN->guide = NOWHERE;
+  OWN->guided = OWN->held = OWN->connected = OWN->page = OWN->text_time = OWN->left = 0;
+  OWN->row = OWN->rows[0] = OWN->rows[4] = 0;
+  apply(options & 127);
+}
+
+/* In place of the second of the two parts that the firmware stores, both times: that, and what is KEPT after it. */
+CALLED store_options(u32 to, const u8 *from, u32 bytes) {
+  *KEPT = stored(OWN->options);
+  OWN->text_time = 0; /* what the last press has set is not shown outside the menu */
+  PROGRAM(to, from, bytes);
+  PROGRAM(to + (STORED & 0x7F), KEPT, 43 * 4);
+}
+
+/* When the firmware sets its settings back, with two buttons held down at power-on. */
+CALLED_AT("6ff0") reset_options(void) {
+  DEFAULTS();
+  KEPT[41] = 256; /* as motor.c has them without a calibration */
+  KEPT[42] = 1296 << 16 | 1024;
+  apply(NEW);
+}
+
+/* The dial in the options menu, where the firmware drops what it has done. */
+CALLED menu_dial(void) {
+  u32 dial = BYTE(PKT + 0x602);
+  BYTE(PKT + 0x602) = 0x40;
+  if (dial == 0x40) return;
+  OWN->page = dial > 0x40;
+  OWN->text_time = 0;
+}
+
+/* Starts a calibration, or ends it: with START/STOP, unless the platter runs already, or stands. */
+CODE void calibrate(u32 turns) {
+  if ((turns == 0) == (BYTE(PANEL20 + 1) & 1)) BYTE(PANEL20 + 9) |= 1;
+  OWN->left = turns;
+}
+
+/* The pads of the menu's second page, before the firmware looks at them; and without the menu there is no calibration. */
+CODE void menu_pads(void) {
+  u32 pads = BYTE(PANEL + 7), options = OWN->options, text = 2;
+  if (!(BYTE(PKT + 0xE) & 4)) { /* not in the menu, or not any more: a calibration ends */
+    if (OWN->left) calibrate(0);
+    return;
+  }
+  if (!pads || !OWN->page) return;
+  BYTE(PANEL + 7) = 0; /* not the firmware's options */
+  if (pads & 0x80) {
+    options = (options & ~3) | ((options + 1) & 3);
+    text += options & 3;
+  } else if (pads & 1) {
+    options ^= MAY_START;
+    if (options & MAY_START) text = 6;
+  } else if (pads & 2) {
+    options ^= NO_16;
+    if (!(options & NO_16)) text = 6;
+  } else if (pads & 8) {
+    options ^= SHOW_SPEED;
+    if (options & SHOW_SPEED) text = 6;
+  } else if (!(pads & 4)) return;
+  else if (BYTE(PANEL20 + 4) & 1) {
+    calibrate(OWN->left ? 0 : TURNS);
+    return;
+  } /* or the motor is switched off: no calibration, and the display says OFF */
+  OWN->text = text;
+  OWN->text_time = 150;
+  if (options != OWN->options) apply(options);
+}
+
+/* The menu's pads: the firmware's options, or the patch's on the first three. */
+CALLED menu_colors(void) {
+  MENU_COLORS();
+  if (!OWN->page) return;
+  u32 options = OWN->options, pad = 0;
+  options = ((options & 15) | (options >> 1 & 48)) ^ NO_16; /* pads 4 and 5: bits 5 and 6 */
+  for (volatile u8 *led = (volatile u8 *)DISPLAY + 2; pad < 8; ++pad, led += 4) {
+    u32 green = (pad ? options >> pad >> 1 : options) & 1, blue = pad ? 0 : options >> 1 & 1;
+    led[0] = pad < 5 && green == blue ? 31 : 0; /* off is red, and a firm lock, with all three, white */
+    led[1] = green * 31;
+    led[2] = blue * 31;
+  }
+}
+
+/* What the display shows instead of the pitch or the track's time, every 10 ms, 0 for nothing: for a while what a press in
+   the menu has set, or the speed that has been selected; the menu; or CAL, while the platter runs and the control is still
+   finding its angle. */
+__attribute__((section(".spare.5444"), used)) u32 menu_digits(volatile u8 *digits, u32 motor) {
+  u32 text = 7, number = OWN->left, i = 4;
+  if (OWN->text_time) {
+    --OWN->text_time;
+    text = OWN->text;
+  } else if (BYTE(PKT + 0xE) & 4) text = OWN->page;
+  else if (!(motor & 1) || (signed char)BYTE(FINDING) <= 0) return 0;
+  if (text > 7 && !number) number = text;
+  if (number) {
+    text = UDIV(number, 10);
+    digits[0] = digits[1] = 0;
+    digits[2] = BYTE(DIGITS + text);
+    digits[3] = BYTE(DIGITS + number - text * 10);
+  } else do --i, digits[i] = menu_texts[text][i];
+    while (i);
+  digits[0x3E - 0x2B] &= ~1;
+  return 1;
+}
+
+/* Note 16, 1 on, 0 off. That, START/STOP and the computer going also end what Control Change 90 does: the platter plays on, or
+   stops where it is. */
+__attribute__((noinline)) CALLED hold(u32 on) {
+  volatile struct own *own = OWN;
+  own->held = on;
+  if (on) own->from = 0;
+  else if (own->guide == NOWHERE) return;
+  own->guide = !on && BYTE(PANEL20 + 1) & 1 ? NOWHERE : 0;
+  own->guided = 2;
+}
+
+/* Control Change 90. The first value since note 16 only says from where the later ones count. Without the note it moves the
+   stopped platter only, and after the note not before it has been 64 again, so that the platter does not jump. */
+CODE void place(u32 value) {
+  volatile struct own *own = OWN;
+  u32 from = own->from;
+  if (own->held) {
+    if (!from) own->from = from = value + 128;
+  } else {
+    if (value == 64) {
+      own->from = from = 64;
+      if (own->guide == NOWHERE) return;
+    }
+    if (from != 64 || BYTE(PANEL20 + 1) & 1) return;
+    own->now[PLACE] = own->told[PLACE] = value; /* not sent back */
+  }
+  own->guide = value - (from & 127);
+}
+
+/* A Control Change on the deck's channel, `which` being its number - 85, or, as BY_HAND and HOLD, notes 15 and 16. A dial is
+   set by the reading that has the value as its position, where the firmware filters the readings, and by the dial's handler. */
+CALLED setting(u32 which, u32 value) {
+  volatile struct own *own = OWN;
+  u32 options = own->options, is;
+  if (value > 127) value = 127;
+  if (which <= BRAKE) {
+    HALF(ADC + 0xE + 4 * which) = UDIV(value * 1010 + 126, 127) + 5; /* the position is (reading - 5) * 127 / 1010, rounded down */
+    DIAL(which)();
+  } else if (which == ALL) { /* everything is to be reported, the pitch bend too: the one last sent made to differ */
+    forget();
+    HALF(PKT + 0x60E) = ~HALF(PKT + 0x60C);
+  } else if (which == PLACE) place(value);
+  else if (which == HOLD) hold(value);
+  else {
+    if (which == BY_HAND) {
+      if (value) value = 127;
+      is = options & MAY_START ? value : 0;
+    } else if (which == ARC) is = value;
+    else {
+      value &= 0x60;
+      if (which == LOCK) is = options & 3 ? value : 0;
+      else {
+        if (value ? value < 0x60 || BYTE(PKT + 0x11) & 16 : !(options & NO_16)) select_speed(value >> 5);
+        is = speed_index() << 5;
+      }
+    }
+    own->now[which] = is;
+    if (is != value) own->told[which] = 0xFF; /* the turntable does not do it: to be reported as it is */
+  }
+}
+
+/* The 33 and 45 buttons' call of SET_SPEED, once they have set the speed: any speed ends 16 2/3 rpm, bit 0 of SPEED. The two
+   together, for which the firmware has selected 78, select 16 2/3 when it was 78 before (bits 2-3). While the firmware's
+   option 5 is off, for which it has selected 45, they always select 16 2/3; and when the 45 button then comes up first, the
+   firmware selects 33 1/3, which does not count (bit 5: neither has come up since). */
+CALLED speed_button(void) {
+  u32 state = BYTE(SPEED), speed = BYTE(PANEL20), down = BYTE(PANEL20 + 0xA) & 0x44, half;
+  if ((speed & 14) == 2) half = (state & 12) == 12;
+  else half = !(BYTE(PKT + 0x11) & 16) && (down == 0x44 || (down == 0x40 && state & 0x20));
+  state &= ~0x21;
+  if (half && !(OWN->options & NO_16)) {
+    BYTE(PANEL20) = (speed & ~14) | 8;
+    state |= 0x21;
+  }
+  BYTE(SPEED) = state;
+  SET_SPEED();
+}
+
+/* In the main loop, in place of the ADC task: that, and the reports. They wait until the USB-MIDI output queue is empty. */
+CALLED report_task(void) {
+  volatile struct own *own = OWN;
+  u32 i, value, connected = BYTE(PKT + 0xE) & 2, was = BYTE(SPEED) & 12;
+  ADC_TASK();
+  speed_state();
+  i = BYTE(SPEED) & 12;
+  if (i != was && own->options & SHOW_SPEED) {
+    own->text = 0x4E2D2110 >> i * 2; /* 16, 33, 45 or 78 */
+    own->text_time = 200;
+  }
+  menu_pads();
+  if (connected < own->connected) { /* the computer has gone */
+    hold(0);
+    own->from = 64;
+  }
+  own->connected = connected;
+  if (!connected || !(BYTE(PKT + 0x11) & 1)) {
+    forget();
+    return;
+  }
+  if (own->pass++ & 7 || BYTE(PKT + 0x1E9) != BYTE(PKT + 0x1EA)) return;
+  own->now[TORQUE] = BYTE(PKT + 0x607);
+  own->now[BRAKE] = SCALE(HALF(ADC + 0x12), 127);
+  own->now[RPM] = speed_index() << 5;
+  if (own->guide == NOWHERE) own->now[PLACE] = 64;
+  for (i = 0; i < 8; ++i) {
+    value = own->now[i];
+    if (value == own->told[i]) continue;
+    own->told[i] = value;
+    MIDI_OUT(i == BY_HAND ? 0x9B00 + 15 : 0xBB00 + 85 + i, value); /* on channel 12 + deck */
+  }
+}

@@ -1,9 +1,12 @@
 @ MIDI control for the Reloop RP-8000 MK2 firmware 1.13 (Kinetis KL2x,
 @ Cortex-M0+, flash at 0): START/STOP by note 1; the pitch fader's range by
-@ notes 8 to 10; torque, brake time and speed by Control Change, which the
-@ turntable also reports; the pitch by pitch bend; a fourth speed, 16 2/3 rpm,
-@ by MIDI and by the speed buttons, which Platter Play keeps; and the pads'
-@ colors in red, green and blue by a SysEx message.
+@ notes 8 to 10; the speed by Control Change; the pitch by pitch bend; a fourth
+@ speed, 16 2/3 rpm, by MIDI and by the speed buttons, which Platter Play keeps;
+@ and the pads' colors in red, green and blue by a SysEx message. The settings
+@ that Control Change 85 to 91 and notes 15 and 16 make, their reports, and the
+@ options that the turntable stores are in settings.c and settings.s; the motor's
+@ control, for the platter lock, auto start, note 16 and Control Change 90, is in
+@ motor.c and motor.s.
 @
 @ Every message but the pads' SysEx message, which names its deck, is on the
 @ deck's external control channel: the channel the Platter Play manual gives an
@@ -11,9 +14,9 @@
 @ 3, 15 for deck 4 (status low nibble 0xB + deck). Like the firmware's own
 @ external controls on that channel (notes 0x02, 0x06, 0x07, 0x0C, 0x0D, 0x0E),
 @ messages count from the computer's USB port and from TT LINK alike, as cable-0
-@ USB-MIDI packets. The firmware ignores notes 1, 8, 9 and 10, every Control
-@ Change and pitch bend there, and the SysEx message, so nothing else answers
-@ them; it still forwards them to TT LINK as before.
+@ USB-MIDI packets. The firmware ignores notes 1, 8, 9, 10, 15 and 16, every
+@ Control Change and pitch bend there, and the SysEx message, so nothing else
+@ answers them; it still forwards them to TT LINK as before.
 @
 @ START/STOP, note 1: the note the firmware sends for START/STOP.
 @   Note On, velocity 1-127 (9x 01 7F):            start; nothing if running.
@@ -42,38 +45,17 @@
 @ one before), so that report played back to it changes nothing. Notes 3 to 5,
 @ its report of the speed, do nothing.
 @
-@ Torque and brake time, Control Change (Bx cc vv), each as the position of its
-@ dial from the left stop (0) to the right stop (127):
-@   CC 85, 0-127: torque (the display shows 80 at the left stop and 100, no
-@          limit, at the right stop).
-@   CC 86, 0-127: brake time (the display shows 0.0 to 6.0 s, in 61 steps).
-@   CC 87, any value: report the torque, the brake time, the speed and the
-@          pitch.
-@ A dial's position is its reading (0-1023) as the firmware's scale function
-@ (0xB1AC) puts it on 0-127: (reading - 5) * 127 / 1010 rounded down, a reading
-@ below 5 counting as 5 and one above 1015 as 1015. A value byte above 127
-@ counts as 127. The patch writes the lowest reading whose position is the value
-@ where the ADC task's filter leaves the dial's reading (ADC+0xE torque,
-@ ADC+0x12 brake) and calls the dial's own handler (0xB264, 0xB31C), which does
-@ what it does when the dial is turned there: it sets the motor's torque limit
-@ (ADC+0x22) or brake time (ADC+0x25, in tenths) and ramp, shows the value on
-@ the display for as long as for the dial, and sets the firmware's own CC 0 or
-@ CC 1. The filter keeps the dial's own smoothed reading (ADC+0xC, ADC+0x10), so
-@ the dial takes over again once that moves, which takes a reading more than 2
-@ away from it. The firmware does not store either setting: at power-on the
-@ dials apply.
-@
-@ Speed, Control Change 88, by the value's quarter:
+@ Speed, Control Change 88 (Bx 58 vv), by the value's quarter:
 @   0-31 16 2/3 rpm, 32-63 33 1/3, 64-95 45, 96-127 78.
-@ A value byte above 127 counts as 127. 78 needs the setting that lets the two
-@ speed buttons together select it (PKT+0x11 bit 4); without it, a request for
-@ 78 does nothing. A request for a speed other than the deck's does what the 33
-@ and 45 buttons do once they have set the speed byte (0xC308-0xC390): 0xB44C
-@ works out the target speed and the motor's period, 0xB890 sets the strobe, and
-@ the brake time's handler (0xB31C) works out the brake ramp for the speed.
-@ Where the button task drops the speed buttons, a request does nothing too:
-@ when START/STOP does not drive the motor, in display mode 3, and in Platter
-@ Play (PANEL20+4 bit 3), where the buttons bend the pitch instead.
+@ 78 needs the firmware's option that lets the two speed buttons together select
+@ it, 16 2/3 the patch's (settings.c). A request for a speed other than the
+@ deck's does what the 33 and 45 buttons do once they have set the speed byte
+@ (0xC308-0xC390): 0xB44C works out the target speed and the motor's period,
+@ 0xB890 sets the strobe, and the brake time's handler (0xB31C) works out the
+@ brake ramp for the speed. Where the button task drops the speed buttons, a
+@ request does nothing too: when START/STOP does not drive the motor, in display
+@ mode 3, and in Platter Play (PANEL20+4 bit 3), where the buttons bend the
+@ pitch instead.
 @
 @ Pitch, pitch bend (Ex ll mm), 14 bits as the turntable reports the pitch
 @ fader: 0x2000 to 0x3FFF up by 0 to the whole range, 0x1FFF to 0 down by 0 to
@@ -152,15 +134,15 @@
 @ motor as there: the drive it works out from the period with a table (0xA684,
 @ 0xA788) is the same. At -50% the platter turns at 8 1/3 rpm: below 16 2/3 rpm,
 @ a period above 54000, the table's line for its slowest periods goes on (its
-@ 16-bit arithmetic wraps only past 115535), but the motor control corrects the
-@ speed only weakly, so it may waver there. Platter Play's lowest note, and its
-@ continuous bend down at its limit, have the same period, 108000. The ramp
-@ after STOP keeps the doubling it starts with (SPEED bit 1, set while the
-@ platter runs and where START/STOP starts a ramp), so selecting a speed while
-@ the platter slows down changes nothing until it has stopped. Besides:
+@ 16-bit arithmetic wraps only past 115535), and the motor's control (motor.c)
+@ keeps the platter at its speed. Platter Play's lowest note, and its continuous
+@ bend down at its limit, have the same period, 108000. The ramp after STOP keeps
+@ the doubling it starts with (SPEED bit 1, set while the platter runs and where
+@ START/STOP starts a ramp), so selecting a speed while the platter slows down
+@ changes nothing until it has stopped. Besides:
 @ - The Pitch Reset LED, which lights when the target period is the speed's
 @   own, compares half the target period.
-@ - The strobe flashes at 50 Hz instead of 100 Hz (TPM1 MOD 60000; C0V 6000,
+@ - The strobe flashes at 50 Hz instead of 100 Hz (TPM1 MOD 59999; C0V 6000,
 @   flashes of 2 ms, a tenth of the period as at the other speeds), so the row
 @   of dots that stands still at 33 1/3 stands still at 16 2/3.
 @ - Where the firmware lights the 33 LED alone, the 33 and 45 LEDs blink
@@ -175,47 +157,21 @@
 @   Note On with velocity 0, and the firmware's report then sends note 3 again
 @   with the new speed's velocity.
 @
-@ The speed buttons: as before, the two together select 78 when the setting
-@ lets them; and they select 16 2/3 when the speed was 78, and 78 again when it
-@ was 16 2/3. The speed before the buttons went down decides (SPEED bits 2-3,
-@ taken while neither is down), since the first button down selects its own
-@ speed before the second goes down. 33 or 45 alone selects that speed.
-@
-@ Reports: the turntable sends CC 85 and CC 86 with the dials' positions, and
-@ CC 88 with the speed as 0, 32, 64 or 96, on the same channel. The torque's is
-@ the value its handler sets for the firmware's CC 0 (PKT+0x607); the brake's is
-@ worked out from the dial's reading, as the value its handler sets for the
-@ firmware's CC 1 (PKT+0x609) is 0 when the dial last moved while the platter
-@ ran. All three go out when a host connects to its USB MIDI port and after CC
-@ 87, and each one whenever it changes, by the dial, the buttons or MIDI. Like
-@ the firmware's own CC 0 and CC 1, a report waits until the USB-MIDI output
-@ queue is empty, so a dial turned quickly reports its latest value rather than
-@ every step. A message that changes nothing sends nothing, so the turntable's
-@ reports played back to it cannot start a loop. The values last reported are
-@ kept in ADC+0x26, ADC+0x27 and SPEED_REPORTED, bytes the firmware never uses;
-@ 0xFF there, which no value is, means none. Until a host connects (PKT+0xE bit
-@ 1, which the dispatcher sets on the USB driver's 0x30 packet with 2), the
-@ firmware drops what is queued, and the report task keeps all three at 0xFF.
-@ The 0x30 packet with 1 clears that bit, so all three go out again at the next
-@ connection; 30 01 00 02, on which the driver starts again, does not, and then
-@ CC 87 asks for them. CC 87 also has the firmware send its pitch bend again, as
-@ it does when the deck changes: the value last sent (PKT+0x60E) is made to
-@ differ from the one to send (PKT+0x60C). The firmware sends it, as its other
-@ reports, only while PKT+0x10 & 0x180 enables them, and not in Platter Play.
-@
-@ The patch's state is kept in bytes the firmware never uses, three of padding
+@ The state of what is in this file is kept in bytes the firmware never uses, two
 @ between its variables, two of its ADC task's and 104 of each deck's part of
 @ COLORS, which its startup clears with the rest of its variables (.bss,
-@ 0x20000200-0x200012DF):
+@ 0x20000200-0x200012DF); the settings' and the motor's control's are elsewhere
+@ (settings.c, motor.c):
 @   SPEED (0x20000B91): bit 0 16 2/3; bit 1 the ramp's doubling; bits 2-3 the
 @     speed before the speed buttons went down, numbered as CC 88's quarters
 @     (0 16 2/3, 1 33 1/3, 2 45, 3 78); bit 4 the speed report's note 3 last
-@     went out with velocity 63, for 16 2/3; bits 6-7 the 33 and 45 LEDs as
-@     the firmware last set them (DISPLAY+0x2F bits 7 and 6).
+@     went out with velocity 63, for 16 2/3; bit 5 the two speed buttons
+@     together have selected 16 2/3 and have not both come up since; bits 6-7
+@     the 33 and 45 LEDs as the firmware last set them (DISPLAY+0x2F bits 7 and
+@     6).
 @   BLINK (0x20000BB3): bits 0-6 count the changes of bit 7 of the counter that
 @     the 8 kHz timer interrupt increments (0x20000BB8), every 16 ms; bit 7 is
 @     that bit as last seen.
-@   SPEED_REPORTED (0x20000BBF): the CC 88 value last reported.
 @   PITCH_BEND (ADC+0x2A, 16 bits): bit 15 a MIDI pitch bend is in effect,
 @     bits 0-13 its value.
 @   COLORS (PKT+0x382): of each deck's 160 bytes, two for each of the 52 places
@@ -223,8 +179,9 @@
 @     the place, blue at 16-23 for 0-7, 80-87 for 8-15, 26-29 for 24, 25, 30 and
 @     31, and 128-159 for 32-63 (blue_place).
 @
-@ Hooks, each a bl in place of 4 bytes of the firmware's code, but for 0x5648,
-@ one instruction, and the last, two words of a table:
+@ Hooks, besides those of the settings (settings.s) and of the motor's control
+@ (motor.s), each a bl in place of 4 bytes of the firmware's code, but for
+@ 0x5648, one instruction, and the last, two words of a table:
 @ - 0x8EA2, in the MIDI packet dispatcher. The dispatcher at 0x8EA0 starts with
 @   push {r0-r2, r4-r7, lr}; ldr r4, =PKT; str r0, [sp, #4], r0 being the
 @   packet's source (0 the computer, 1 TT LINK). A bl replaces the second and
@@ -232,8 +189,8 @@
 @   (PKT), r5-r7 and sp kept. The dispatcher's push has already saved lr, and
 @   it writes r0-r3, r12 and the flags before it reads them. It runs from the
 @   main loop only.
-@ - 0x61F2, in the main loop: bl report_task in place of bl 0xB650, the ADC
-@   task, which report_task calls first.
+@ - 0x61F2, in the main loop: bl report_task (settings.c) in place of bl 0xB650,
+@   the ADC task, which report_task calls first.
 @ - 0x61DE, in the main loop: bl led_task in place of bl 0x48D8, the LED
 @   update, which led_task calls.
 @ - 0x7812 and 0x7840, in the firmware's report of the speed in 0x761C, which
@@ -254,12 +211,17 @@
 @   gives the ramp's period.
 @ - 0xC180, the button task at START/STOP: bl start_stop_ramp in place of
 @   bl 0xB2E0, the brake ramp's step, which start_stop_ramp calls.
-@ - 0xC35A and 0xC6B6, the 45 and 33 buttons: bl speed_button in place of
-@   bl 0xB44C, which speed_button calls.
+@ - 0xC35A and 0xC6B6, the 45 and 33 buttons: bl speed_button (settings.c) in
+@   place of bl 0xB44C, which speed_button calls.
 @ - 0x4A48, in the LED update: bl pitch_reset_period in place of
 @   ldr r2, =0x200004A4; ldr r0, [r2, #0x48], the target period.
 @ - 0xB8F8, in the strobe's 0xB890, for 33 1/3: bl strobe_33 in place of
-@   ldr r1, [r3, #8]; ldr r2, =30000, the timer's MOD and the MOD for 33 1/3.
+@   ldr r1, [r3, #8]; ldr r2, =30000, the timer's MOD and the MOD for 33 1/3;
+@   0xB8BE, there, for Platter Play's notes up to 141% of 33 1/3: bl strobe_note
+@   in place of ldr r1, [r3, #8]; ldr r3, =30000; 0xB908, there, for 45: bl
+@   strobe_45 in place of ldr r1, [r3, #8]; ldr r2, =22222; and the words at
+@   0xB960, 0xB968 and 0xB970, the MODs for 33 1/3, 45 and 78, of which the
+@   last two serve Platter Play's other notes.
 @ - 0x5CCA, in 0x5C64, a Platter Play note's period: bl period_div in place of
 @   bl 0x2664, the division that gives it.
 @ - 0xBE90 and 0xBECC, in 0xBE34, a bend up and a bend down: bl platter_bend in
@@ -272,21 +234,19 @@
 @ - 0x10A94, entries 2 and 3 of the ADC task's table of handlers (0x10A8C), for
 @   the pitch fader's halves: fader_moved in place of 0xB649 and 0xB641, which
 @   call 0xB44C.
-@ The firmware calls every one of them from the main loop, none from an
+@ The firmware calls every one of these from the main loop, none from an
 @ interrupt handler. No interrupt handler writes the bytes read or written
-@ here: the ADC interrupt only stores the dials' raw readings, which the ADC
-@ task filters in the main loop, and the timer interrupt only reads the motor's
-@ period, which the patch stores with one instruction.
+@ here but TICKS, which is only read here: the ADC interrupt only stores the
+@ dials' raw readings, which the ADC task filters in the main loop, and the
+@ timer interrupt only reads the motor's period, which the patch stores with one
+@ instruction.
 
         .syntax unified
         .cpu    cortex-m0plus
         .thumb
 
         .equ    PKT, 0x20000524         @ MIDI: +5 USB-MIDI header, +6 status, +7 note or controller, +8 velocity
-                                        @ or value; +0xE bit 1 a host has connected; +0x11 bit 4 the two speed
-                                        @ buttons select 78; +0x14 bit 2 the speed report's note 3 is on; +0x54
-                                        @ deck 0-3; +0x1E9, +0x1EA the USB-MIDI output queue's write and read
-                                        @ index; +0x607 the torque's 0-127 value
+                                        @ or value; +0x14 bit 2 the speed report's note 3 is on; +0x54 deck 0-3
         .equ    BEND_REPORT, PKT + 0x60C @ the pitch bend the firmware reports, 16 bits; +2 the one it last sent
         .equ    COLORS, PKT + 0x382     @ the pads' colors: 160 bytes for each deck; the first 64 hold, at the
                                         @ places of the pads' notes, velocities or 0x80 + the red of the patch's
@@ -302,14 +262,12 @@
                                         @ to 0xFFFF by the speed buttons
         .equ    ADC, 0x20000448         @ dials: +0xE torque, +0x12 brake, +0x16 the pitch fader's - half, +0x1A
                                         @ its + half, filtered readings (0-1023); +0x25 brake time in tenths
-        .equ    REPORTED, ADC + 0x26    @ +0 torque, +1 brake position last reported (padding the firmware never uses)
         .equ    PITCH_BEND, ADC + 0x2A  @ bit 15 a MIDI pitch bend is in effect, bits 0-13 its value (16 bits the
                                         @ firmware never uses)
         .equ    COUNTDOWN, 0x20000BA0   @ 16 bits, from power-on, 1.5 s: while nonzero, the ADC task calls the
                                         @ handlers for every reading
         .equ    SPEED, 0x20000B91       @ the patch's speed state (padding the firmware never uses)
         .equ    BLINK, 0x20000BB3       @ the LEDs' blink clock (padding)
-        .equ    SPEED_REPORTED, 0x20000BBF @ CC 88 value last reported (padding)
         .equ    TICKS, 0x20000BB8       @ incremented by the 8 kHz timer interrupt
         .equ    SPEED_KEYS, 0x20000BA8  @ two bytes the speed buttons clear
         .equ    MOTION, 0x200004A4      @ the motor's: +0 bit 5 cleared by the speed buttons, +0x48 its target period
@@ -319,21 +277,6 @@
         .equ    LEDS, 0x20000C4B        @ DISPLAY+0x2F: the LEDs, bit 7 33, bit 6 45 (both 78), bit 1 Pitch Reset
         .equ    MODE, 0x20000C4D        @ DISPLAY+0x31: the display mode (6 the brake time)
         .equ    MODE_TIME, 0x20000C52   @ DISPLAY+0x36: its time, 16 bits
-        .equ    TORQUE_DIAL, 0xB264 + 1 @ firmware functions, Thumb: the dials' handlers,
-        .equ    BRAKE_DIAL, 0xB31C + 1
-        .equ    SCALE, 0xB1AC + 1       @ their scale: r0 = (r0 - 5) * r1 / 1010 for a reading r0, with r0 - 5
-                                        @ limited to 0-1010,
-        .equ    ADC_TASK, 0xB650 + 1    @ the ADC task,
-        .equ    MIDI_OUT, 0x75F6 + 1    @ queues r0 = status << 8 | data 1 (the deck, 0-3, is added to the
-                                        @ status), r1 = data 2 for USB MIDI,
-        .equ    NOTE_OFF, 0x748C + 1    @ the Note On with velocity 0 for entry r0 of the firmware's table of the
-                                        @ notes it has sent and not yet ended (PKT+0x16 + 2 * r0), if it holds one,
-        .equ    SET_SPEED, 0xB44C + 1   @ the target speed, the motor's period and the display, from the speed
-                                        @ byte and the pitch fader,
-        .equ    SET_STROBE, 0xB890 + 1  @ the strobe's rate,
-        .equ    BRAKE_RAMP, 0xB2E0 + 1  @ the brake ramp's step,
-        .equ    LED_UPDATE, 0x48D8 + 1  @ the LEDs, when PANEL20+2 bit 6 asks,
-        .equ    UDIV, 0x2664 + 1        @ r0 = r0 / r1, unsigned (the library's, in the bootloader)
 
         .section .hook.4a48, "ax", %progbits
         bl      pitch_reset_period      @ at 0x4A48, in the LED update, in place of:
@@ -387,8 +330,23 @@
         .section .hook.b582, "ax", %progbits
         bl      period_div              @ at 0xB582, in 0xB44C, in place of: bl 0x2664 (the target period)
 
+        .section .hook.b8be, "ax", %progbits
+        bl      strobe_note             @ at 0xB8BE, in 0xB890, in place of: ldr r1, [r3, #8]; ldr r3, [pc, #0x9c]
+
         .section .hook.b8f8, "ax", %progbits
-        bl      strobe_33               @ at 0xB8F8, in 0xB890, in place of: ldr r1, [r3, #8]; ldr r2, [pc, #0x64]
+        bl      strobe_33               @ at 0xB8F8, there, in place of: ldr r1, [r3, #8]; ldr r2, [pc, #0x64]
+
+        .section .hook.b908, "ax", %progbits
+        bl      strobe_45               @ at 0xB908, there, in place of: ldr r1, [r3, #8]; ldr r2, [pc, #0x5c]
+
+        .section .hook.b960, "a", %progbits
+        .word   29999                   @ at 0xB960, the strobe's MOD at 33 1/3, in place of: .word 30000
+
+        .section .hook.b968, "a", %progbits
+        .word   22221                   @ at 0xB968, at 45, in place of: .word 22222
+
+        .section .hook.b970, "a", %progbits
+        .word   12819                   @ at 0xB970, at 78, in place of: .word 12816
 
         .section .hook.be00, "ax", %progbits
         bl      platter_bend_end        @ at 0xBE00, in 0xBDD4 (a bend's end), in place of:
@@ -421,8 +379,8 @@
 
         .section .patch, "ax", %progbits
 
-@ The dispatcher's packet: notes 1 and 8 to 10, the four controllers, pitch
-@ bend and the pads' SysEx message.
+@ The dispatcher's packet: notes 1, 8 to 10, 15 and 16, Control Change 85 to
+@ 91, pitch bend and the pads' SysEx message.
         .global midi_in
         .type   midi_in, %function
         .thumb_func
@@ -457,6 +415,9 @@ midi_in:
         cmp     r0, #1
         beq     start_stop
         subs    r0, #8                  @ notes 8-10: the pitch fader's range, r0 0-2
+        subs    r2, r0, #7
+        cmp     r2, #1                  @ notes 15 and 16: settings.c's numbers 7 and 8, r1 their value,
+        bls     change                  @ 1 on, 0 off
         cmp     r0, #2
         bhi     done
         cmp     r1, #0
@@ -550,128 +511,33 @@ pitch_bend:
         ldr     r1, =PITCH_BEND
         strh    r0, [r1]                @ in effect, with its value
         push    {r4, lr}
-        ldr     r3, =SET_SPEED
-        blx     r3                      @ the target speed, the motor's period, the display
+        bl      SET_SPEED                      @ the target speed, the motor's period, the display
         pop     {r4, pc}
 
 control_change:
-        ldrb    r2, [r4, #7]            @ controller
-        subs    r2, #85                 @ r2: 0 torque, 1 brake time, 2 report request, 3 speed
-        cmp     r2, #3
+        ldrb    r1, [r4, #8]            @ value
+        ldrb    r0, [r4, #7]            @ controller
+        subs    r0, #85                 @ r0: 0 torque, 1 brake time, 2 report request, 3 speed, 4 the platter
+        cmp     r0, #6                  @ lock, 5 the platter's place, 6 its range
         bhi     done
-        ldrb    r0, [r4, #8]            @ value
-        push    {r4, lr}                @ the firmware's functions keep r4-r7
-        cmp     r2, #1
-        beq     brake
-        bhi     request
-        ldr     r2, =ADC + 0xE          @ torque
-        ldr     r3, =TORQUE_DIAL
-        b       set_dial
-brake:  ldr     r2, =ADC + 0x12         @ brake time
-        ldr     r3, =BRAKE_DIAL
-set_dial:                               @ r0 value, r2 the dial's reading, r3 its handler
-        cmp     r0, #127
-        bls     1f
-        movs    r0, #127                @ a value byte above 127 counts as 127
-1:      push    {r2, r3}
-        ldr     r2, =1010
-        muls    r0, r2, r0
-        adds    r0, #126
-        movs    r1, #127
-        ldr     r2, =UDIV
-        blx     r2                      @ ceil(value * 1010 / 127) + 5: the lowest reading whose position,
-        adds    r0, #5                  @ (reading - 5) * 127 / 1010 rounded down, is the value
-        pop     {r2, r3}
-        strh    r0, [r2]                @ the dial's reading, where the filter leaves it
-        blx     r3                      @ the dial's handler
-        pop     {r4, pc}
-request:
-        cmp     r2, #3
-        bne     1f
-        bl      speed_cc                @ the speed
-        pop     {r4, pc}
-1:      ldr     r3, =REPORTED           @ report all three: no value is 0xFF
-        movs    r0, #0xFF
-        strb    r0, [r3]
-        strb    r0, [r3, #1]
-        ldr     r3, =SPEED_REPORTED
-        strb    r0, [r3]
-        ldr     r3, =BEND_REPORT        @ and the firmware's pitch bend: the one last sent made to differ from
-        ldrh    r0, [r3]                @ the one to send, as when the deck changes
-        mvns    r0, r0
-        strh    r0, [r3, #2]
+change: push    {r4, lr}
+        bl      setting                 @ in settings.c
         pop     {r4, pc}
         .p2align 2, 0                   @ zeros before the literal pool, from any assembler
         .ltorg
         .size   midi_in, . - midi_in
 
-@ The main loop's call of the ADC task: the task, the speed's state, then the reports.
-        .global report_task
-        .type   report_task, %function
-        .thumb_func
-report_task:
-        push    {r4, lr}
-        ldr     r3, =ADC_TASK
-        blx     r3                      @ what the bl at 0x61F2 called
-        bl      speed_state
-        ldr     r4, =REPORTED
-        ldr     r3, =PKT
-        ldrb    r0, [r3, #0xE]
-        lsls    r0, r0, #30             @ bit 1: a host has connected
-        bmi     1f
-        movs    r0, #0xFF               @ none reported
-        strb    r0, [r4]
-        strb    r0, [r4, #1]
-        ldr     r1, =SPEED_REPORTED
-        strb    r0, [r1]
-        b       4f
-1:      ldr     r1, =0x1E9
-        ldrb    r0, [r3, r1]            @ USB-MIDI output queue: write index,
-        adds    r1, #1
-        ldrb    r1, [r3, r1]            @ read index
-        cmp     r0, r1
-        bne     4f                      @ messages still queued: report later
-        ldr     r1, =0x607
-        ldrb    r1, [r3, r1]            @ the torque dial's position, as its handler sets it
-        ldrb    r2, [r4]
-        cmp     r1, r2
-        beq     2f
-        strb    r1, [r4]
-        ldr     r0, =0xBB00 + 85        @ CC 85 on channel 12 + deck
-        ldr     r3, =MIDI_OUT
-        blx     r3
-2:      ldr     r0, =ADC + 0x12
-        ldrh    r0, [r0]                @ the brake dial's reading,
-        movs    r1, #127
-        ldr     r3, =SCALE
-        blx     r3                      @ as its position
-        movs    r1, r0
-        ldrb    r2, [r4, #1]
-        cmp     r1, r2
-        beq     3f
-        strb    r1, [r4, #1]
-        ldr     r0, =0xBB00 + 86        @ CC 86 on channel 12 + deck
-        ldr     r3, =MIDI_OUT
-        blx     r3
-3:      bl      speed_index
-        lsls    r1, r0, #5              @ the speed as 0, 32, 64 or 96
-        ldr     r4, =SPEED_REPORTED
-        ldrb    r2, [r4]
-        cmp     r1, r2
-        beq     4f
-        strb    r1, [r4]
-        ldr     r0, =0xBB00 + 88        @ CC 88 on channel 12 + deck
-        ldr     r3, =MIDI_OUT
-        blx     r3
-4:      pop     {r4, pc}
-        .p2align 2, 0
-        .ltorg
-        .size   report_task, . - report_task
+@ The functions from here on take the places of functions of the firmware that
+@ nothing calls or points to (SPARE in cmake/update_file.cmake), each place a
+@ section, .spare. and its address, with its own literal pool.
+
+        .section .spare.e460, "ax", %progbits
 
 @ Every pass of the main loop: 16 2/3 ends with a speed other than 33 1/3 (the
 @ patch sets the speed in the speed byte only with it, but nothing else need
 @ know of it); a ramp follows the speed while the platter runs; and the speed
 @ before the speed buttons go down is kept while neither is down.
+        .global speed_state
         .type   speed_state, %function
         .thumb_func
 speed_state:
@@ -697,8 +563,8 @@ speed_state:
         bl      speed_index
         lsls    r0, r0, #2
         ldrb    r1, [r4]
-        movs    r2, #0x0C
-        bics    r1, r2
+        movs    r2, #0x2C
+        bics    r1, r2                  @ bit 5: neither has selected 16 2/3
         orrs    r1, r0
         strb    r1, [r4]                @ bits 2-3: the speed
 3:      pop     {r4, pc}
@@ -706,6 +572,7 @@ speed_state:
 
 @ r0: the deck's speed as CC 88 numbers it, 0 16 2/3, 1 33 1/3, 2 45, 3 78;
 @ which of the three the speed byte gives, as 0xB44C reads it. Keeps r2-r7.
+        .global speed_index
         .type   speed_index, %function
         .thumb_func
 speed_index:
@@ -785,26 +652,21 @@ keep_ramp_half:
         .ltorg
         .size   keep_ramp_half, . - keep_ramp_half
 
-@ CC 88: the speed, by the value's quarter. r0 is the value byte. Keeps r4-r7.
-        .type   speed_cc, %function
+        .section .spare.f9a0, "ax", %progbits
+
+@ Selects the speed r0, 0 16 2/3, 1 33 1/3, 2 45, 3 78, unless the button task
+@ drops the speed buttons now. Keeps r4-r7.
+        .global select_speed
+        .type   select_speed, %function
         .thumb_func
-speed_cc:
+select_speed:
         push    {r4, r5, r6, lr}
-        cmp     r0, #127
-        bls     1f
-        movs    r0, #127                @ a value byte above 127 counts as 127
-1:      lsrs    r4, r0, #5              @ r4: 0 16 2/3, 1 33 1/3, 2 45, 3 78
+        movs    r4, r0
         bl      buttons_dropped
         cmp     r0, #0
         bne     9f
         ldr     r5, =PANEL20
-        cmp     r4, #3
-        bne     2f
-        ldr     r0, =PKT
-        ldrb    r0, [r0, #0x11]
-        lsls    r0, r0, #27             @ bit 4: the setting that lets the buttons select 78
-        bpl     9f
-2:      bl      speed_index
+        bl      speed_index
         cmp     r0, r4
         beq     9f                      @ the speed already
         movs    r0, #1                  @ what the 33 and 45 buttons do (0xC308-0xC390):
@@ -832,24 +694,12 @@ speed_cc:
         bne     4f
         orrs    r0, r2                  @ 16 2/3
 4:      strb    r0, [r1]
-        ldr     r3, =SET_SPEED
-        blx     r3                      @ the target speed, the motor's period, the display
-        ldr     r3, =MOTION
-        ldrb    r0, [r3]
-        movs    r1, #0x20
-        bics    r0, r1
-        strb    r0, [r3]
-        ldr     r3, =SPEED_KEYS
-        movs    r0, #0
-        strb    r0, [r3]
-        strb    r0, [r3, #1]
-        ldr     r3, =SET_STROBE
-        blx     r3                      @ the strobe
+        bl      speed_set
+        bl      SET_STROBE                      @ the strobe
         ldr     r3, =ADC + 0x25
         movs    r0, #0
         strb    r0, [r3]                @ no brake time, so that its handler works the ramp out for the speed
-        ldr     r3, =BRAKE_DIAL
-        blx     r3
+        bl      BRAKE_DIAL
         ldr     r3, =MODE
         ldrb    r0, [r3]
         cmp     r0, #6
@@ -859,9 +709,7 @@ speed_cc:
         ldr     r3, =MODE_TIME
         strh    r0, [r3]
 9:      pop     {r4, r5, r6, pc}
-        .p2align 2, 0
-        .ltorg
-        .size   speed_cc, . - speed_cc
+        .size   select_speed, . - select_speed
 
 @ Notes 8 to 10: the pitch fader's range, r0 0 +/-8%, 1 +/-16%, 2 +/-50%, as the
 @ 8% and 16% buttons set it (0xC510-0xC574, 0xC5B2-0xC5F8). Keeps r4-r7.
@@ -883,8 +731,12 @@ pitch_range:
         bics    r0, r2
         orrs    r0, r4
         strb    r0, [r3]
-        ldr     r3, =SET_SPEED
-        blx     r3                      @ the target speed, the motor's period, the display
+        b       1f
+
+@ What the buttons do once the speed byte has changed, for both.
+speed_set:
+        push    {r4, lr}
+1:      bl      SET_SPEED               @ the target speed, the motor's period, the display
         ldr     r3, =MOTION
         ldrb    r0, [r3]
         movs    r1, #0x20
@@ -899,15 +751,20 @@ pitch_range:
         .ltorg
         .size   pitch_range, . - pitch_range
 
+        .section .spare.f80c, "ax", %progbits
+
 @ The division for the target period in 0xB44C, and for a Platter Play note's
-@ period in 0x5C64: r0 / r1, doubled at 16 2/3. Keeps r4-r7.
+@ period in 0x5C64: r0 / r1, to the nearest, where the firmware always rounds
+@ down, which lets the platter run up to 0.013 % too fast; doubled at 16 2/3.
+@ Keeps r4-r7.
         .global period_div
         .type   period_div, %function
         .thumb_func
 period_div:
         push    {r4, lr}
-        ldr     r2, =UDIV
-        blx     r2
+        lsrs    r2, r1, #1
+        adds    r0, r0, r2
+        bl      UDIV
         mov     r4, r0
         bl      half_now
         lsls    r4, r0
@@ -935,7 +792,8 @@ target_speed:
         strh    r0, [r1]                @ reported as the turntable's pitch bend
         lsls    r1, r6, #27             @ the speed byte's bit 4: the quartz lock's 100000
         bmi     9f
-        ldr     r1, =0x2000
+        movs    r1, #0x20
+        lsls    r1, r1, #8
         subs    r7, r0, r1              @ r7: value - 0x2000, from 0 up by it
         movs    r0, r7
         bpl     1f
@@ -949,9 +807,9 @@ target_speed:
 2:      muls    r0, r1, r0
         ldr     r1, =4095
         adds    r0, r0, r1
-        ldr     r1, =8191
-        ldr     r2, =UDIV
-        blx     r2                      @ (deviation * range + 4095) / 8191
+        adds    r1, r1, r1
+        adds    r1, #1                  @ 8191
+        bl      UDIV                      @ (deviation * range + 4095) / 8191
         ldr     r4, =100000
         cmp     r7, #0
         blt     3f
@@ -960,7 +818,11 @@ target_speed:
 3:      subs    r4, r4, r0
 9:      adds    r1, r4, #0
         pop     {r7, pc}
+        .p2align 2, 0
+        .ltorg
         .size   target_speed, . - target_speed
+
+        .section .spare.d638, "ax", %progbits
 
 @ The ADC task's handler for either half of the pitch fader (entries 2 and 3
 @ of its table at 0x10A8C, which called 0xB44C through 0xB648 and 0xB640): a
@@ -978,8 +840,7 @@ fader_moved:
         bne     1f
         ldr     r1, =PITCH_BEND
         strh    r0, [r1]                @ no MIDI pitch bend in effect
-1:      ldr     r3, =SET_SPEED
-        blx     r3
+1:      bl      SET_SPEED
         pop     {r4, pc}
         .size   fader_moved, . - fader_moved
 
@@ -1005,9 +866,26 @@ platter_bend:
         str     r3, [r2, #0x48]         @ the motor's target period
         ldr     r3, =PANEL
         pop     {r4, pc}
+        .size   platter_bend, . - platter_bend
+
+@ The LED update's target period, which it compares with the speed's own for the
+@ Pitch Reset LED: r0, halved at 16 2/3. Keeps r1 and r3-r7.
+        .global pitch_reset_period
+        .type   pitch_reset_period, %function
+        .thumb_func
+pitch_reset_period:
+        push    {r1, r3, lr}
+        bl      half_now
+        ldr     r2, =MOTION
+        ldr     r2, [r2, #0x48]
+        lsrs    r2, r0
+        mov     r0, r2
+        pop     {r1, r3, pc}
         .p2align 2, 0
         .ltorg
-        .size   platter_bend, . - platter_bend
+        .size   pitch_reset_period, . - pitch_reset_period
+
+        .section .spare.d3a0, "ax", %progbits
 
 @ 0xC708's division for the ramp's period: r0 / r1, doubled at 16 2/3 while the
 @ platter runs, and while it slows down after STOP as it was when it started
@@ -1017,8 +895,7 @@ platter_bend:
         .thumb_func
 ramp_div:
         push    {r4, lr}
-        ldr     r2, =UDIV
-        blx     r2
+        bl      UDIV
         mov     r4, r0
         ldr     r1, =PANEL20
         ldrb    r0, [r1, #1]
@@ -1044,30 +921,21 @@ ramp_div:
 start_stop_ramp:
         push    {r4, lr}
         bl      keep_ramp_half
-        ldr     r3, =BRAKE_RAMP
-        blx     r3
+        bl      BRAKE_RAMP
         pop     {r4, pc}
         .size   start_stop_ramp, . - start_stop_ramp
 
-@ The LED update's target period, which it compares with the speed's own for the
-@ Pitch Reset LED: r0, halved at 16 2/3. Keeps r1 and r3-r7.
-        .global pitch_reset_period
-        .type   pitch_reset_period, %function
-        .thumb_func
-pitch_reset_period:
-        push    {r1, r3, lr}
-        bl      half_now
-        ldr     r2, =MOTION
-        ldr     r2, [r2, #0x48]
-        lsrs    r2, r0
-        mov     r0, r2
-        pop     {r1, r3, pc}
-        .size   pitch_reset_period, . - pitch_reset_period
-
-@ The strobe at 33 1/3, r3 TPM1: r1 = MOD and r2 = the MOD for the speed, which
-@ the caller writes, with C0V 3000, unless they are equal. At 16 2/3 the MOD is
-@ 60000 (50 Hz): unless it is already, this writes C0V 6000 and the MOD itself,
-@ and returns them equal. Keeps r3-r7.
+@ The strobe. TPM1 counts from 0 to its MOD, three million times a second, so
+@ that a flash comes every MOD + 1 counts. With the motor's periods for 0%, a dot
+@ of the row that is to stand still then passes every 30000 counts at 33 1/3,
+@ 60000 at 16 2/3, 12820 at 78 and 22222.2 at 45. The firmware's MODs of 30000,
+@ 12816 and 22222 let it creep, by 3.3 dots a minute at 78 and by up to 0.3 at
+@ the other speeds.
+@
+@ At 33 1/3, r3 TPM1: r1 = MOD and r2 = the MOD for the speed, which the caller
+@ writes, with C0V 3000, unless they are equal. At 16 2/3 (50 Hz): unless the MOD
+@ is right already, this writes C0V 6000 and the MOD itself, and returns them
+@ equal. Keeps r3-r7.
         .global strobe_33
         .type   strobe_33, %function
         .thumb_func
@@ -1075,10 +943,10 @@ strobe_33:
         push    {r3, lr}
         bl      half_now
         ldr     r1, [r3, #8]            @ MOD
-        ldr     r2, =30000              @ 100 Hz
+        ldr     r2, =29999              @ 100 Hz
         cmp     r0, #0
         beq     1f
-        ldr     r2, =60000              @ 50 Hz at 16 2/3
+        ldr     r2, =59999              @ 50 Hz at 16 2/3
         cmp     r1, r2
         beq     1f
         ldr     r0, =6000               @ flashes of 2 ms
@@ -1090,38 +958,40 @@ strobe_33:
         .ltorg
         .size   strobe_33, . - strobe_33
 
-@ The 33 and 45 buttons' call of 0xB44C, once they have set the speed byte: the
-@ two together, which select 78, select 16 2/3 instead when the speed was 78
-@ before they went down; any other speed ends 16 2/3. Keeps r4-r7.
-        .global speed_button
-        .type   speed_button, %function
+        .section .patch, "ax", %progbits
+
+@ The same for a note of Platter Play, which plays an octave lower at 16 2/3,
+@ with the MOD for it in r3 instead. Keeps r4-r7; the caller sets r2.
+        .global strobe_note
+        .type   strobe_note, %function
         .thumb_func
-speed_button:
-        push    {r4, lr}
-        ldr     r4, =SPEED
-        ldrb    r0, [r4]
-        movs    r1, #1
-        bics    r0, r1                  @ not 16 2/3,
-        ldr     r2, =PANEL20
-        ldrb    r3, [r2]
-        lsls    r1, r3, #28
-        lsrs    r1, r1, #29             @ the speed byte's bits 3-1:
-        cmp     r1, #1                  @ unless the buttons selected 78
-        bne     1f
-        lsls    r1, r0, #28
-        lsrs    r1, r1, #30             @ when the speed was 78 (bits 2-3)
-        cmp     r1, #3
-        bne     1f
-        movs    r1, #0x0E
-        bics    r3, r1
-        adds    r3, #0x08
-        strb    r3, [r2]                @ 33 1/3,
-        adds    r0, #1                  @ halved
-1:      strb    r0, [r4]
-        ldr     r3, =SET_SPEED
-        blx     r3                      @ what the bl called
-        pop     {r4, pc}
-        .size   speed_button, . - speed_button
+strobe_note:
+        push    {r3, lr}
+        bl      strobe_33
+        mov     r3, r2
+        pop     {r2, pc}
+        .size   strobe_note, . - strobe_note
+
+@ At 45, r1 and r2 as at 33 1/3, with C0V 2222: 22223 counts for two ninths of
+@ the time and 22222 for the rest, which makes 22222.2 on average. The timer
+@ takes a new MOD at the end of a flash's period.
+        .global strobe_45
+        .type   strobe_45, %function
+        .thumb_func
+strobe_45:
+        ldr     r2, =22221
+        ldr     r1, =TICKS
+        ldrb    r1, [r1]
+        cmp     r1, #57                 @ of 256: 7 ms of 32
+        bhs     1f
+        adds    r2, #1
+1:      ldr     r1, [r3, #8]            @ MOD
+        bx      lr
+        .p2align 2, 0
+        .ltorg
+        .size   strobe_45, . - strobe_45
+
+        .section .spare.f0a8, "ax", %progbits
 
 @ The main loop's call of the LED update. Before it, the 33 and 45 LEDs are
 @ put back as the firmware set them; after it, they are kept, and at 16 2/3
@@ -1166,8 +1036,7 @@ led_task:
         ands    r2, r1
         orrs    r0, r2
         strb    r0, [r3]                @ the 33 and 45 LEDs as the firmware set them
-        ldr     r3, =LED_UPDATE
-        blx     r3                      @ what the bl at 0x61DE called
+        bl      LED_UPDATE                      @ what the bl at 0x61DE called
         ldr     r3, =LEDS
         ldrb    r0, [r3]
         movs    r1, #0xC0
@@ -1200,6 +1069,8 @@ led_task:
         .p2align 2, 0
         .ltorg
         .size   led_task, . - led_task
+
+        .section .spare.f8b4, "ax", %progbits
 
 @ The refresh of a pad (0x5FD8), where it reads the pad's color, r2 + 2: r7 =
 @ the velocity there and r4 = DISPLAY, the two instructions the bl replaced; r1
@@ -1245,8 +1116,7 @@ pad_color:
         beq     3f
         muls    r0, r6, r0
         movs    r1, #10
-        ldr     r3, =UDIV
-        blx     r3                      @ keeps r4-r7
+        bl      UDIV                      @ keeps r4-r7
         cmp     r0, #0
         bne     3f
         movs    r0, #1
@@ -1257,8 +1127,6 @@ pad_color:
         subs    r4, #1
         bne     2b
         pop     {r0, r1, r2, r4, r5, r6, r7, pc} @ what 0x5FD8 pushed
-        .p2align 2, 0
-        .ltorg
         .size   pad_color, . - pad_color
 
 @ Where a color's blue is kept: r1 = its place in the deck's part of COLORS for
@@ -1279,7 +1147,11 @@ blue_place:
         movs    r1, #0x10               @ 0-7: 16-23
 1:      eors    r1, r0
         bx      lr
+        .p2align 2, 0
+        .ltorg
         .size   blue_place, . - blue_place
+
+        .section .spare.d784, "ax", %progbits
 
 @ A level of a dim color in the refresh of a pad, which sets bit 7 with it: r0 /
 @ r1, r0 being 0, 10, 20 or 31 and r1 10, as the bl replaced gave it, but of 127
@@ -1288,8 +1160,7 @@ blue_place:
         .thumb_func
 dim_level:
         push    {r4, lr}
-        ldr     r2, =UDIV
-        blx     r2
+        bl      UDIV
         lsls    r0, r0, #2
         pop     {r4, pc}
         .size   dim_level, . - dim_level
@@ -1320,6 +1191,8 @@ pad_level:
         .ltorg
         .size   pad_level, . - pad_level
 
+        .section .spare.d6c0, "ax", %progbits
+
 @ Where the firmware's report of the speed begins (0x7812, in 0x761C): when the
 @ speed byte says 33 1/3, and note 3 is on (PKT+0x14 bit 2) with the velocity
 @ of the other of 33 1/3 and 16 2/3 (SPEED bit 4 against bit 0), note 3's Note
@@ -1345,8 +1218,7 @@ speed_sync:
         lsls    r0, r0, #31             @ bit 4, as note 3 went out, against bit 0, 16 2/3 now
         beq     1f
         movs    r0, #0x0E               @ note 3's entry
-        ldr     r3, =NOTE_OFF
-        blx     r3
+        bl      NOTE_OFF
         ldrb    r0, [r4, #0x14]
         movs    r1, #4
         bics    r0, r1
@@ -1377,8 +1249,7 @@ speed_note:
         movs    r1, #63
 1:      strb    r3, [r2]
         movs    r0, r4
-        ldr     r3, =MIDI_OUT
-        blx     r3
+        bl      MIDI_OUT
         ldr     r0, =PKT + 0x54
         ldrb    r0, [r0]                @ the deck
         lsls    r0, r0, #8

@@ -9,13 +9,17 @@
    the ADC task in the stock image and the patch's report task in the patched
    one; the button task at 0xBEF0; the refresh of the pads' levels at 0x5FD8,
    and 0x55E8, which gives what goes to the pads' controller for a level, and
-   its setup command; and, at another call that the patch takes over, the
-   function called there, so that each image runs its own. The ADC task drives
-   the ADC, which the board does not have: in both images run_tests.py puts a
-   stand-in at 0xB650 that counts its calls in adc_task_calls. The strobe's
-   timer is not RAM on QEMU's board, so the strobe's step at 0xB8F8 is run with
-   a stand-in for it. The harness prints one line per step through semihosting.
-   Unaligned accesses trap, as they do on the Cortex-M0+. */
+   its setup command; the interrupt handler's call at 0xCBE6 and 0x4294, which
+   light the rows of LEDs, with RAM in place of their pins; 0xB890, which sets
+   the strobe, with RAM in place of its timer; and, at another call that the
+   patch takes over, the function called there, so that each image runs its own.
+   The ADC task drives the ADC, which the board does not have: in both images
+   run_tests.py puts a stand-in at 0xB650 that counts its calls in
+   adc_task_calls, and stand-ins for the functions that erase and program the
+   flash memory, which is RAM here. It also moves what both images keep below
+   0x20000000 to LOWER, for the board has no RAM there. The harness prints one
+   line per step through semihosting. Unaligned accesses trap, as they do on the
+   Cortex-M0+. */
 #include <stdint.h>
 
 /* The steps, one word for the operation and then its arguments, up to OP_END;
@@ -25,7 +29,14 @@ extern volatile uint32_t adc_task_calls; /* harness.ld */
 
 #define FW_RAM_START 0x20000000u
 #define FW_RAM_END   0x20003000u
+#define LOWER        0x20004000u   /* for 0x1FFFF000-0x1FFFFFFF (run_tests.py) */
+#define OWN          (LOWER + 0x400) /* the patch's settings, 26 bytes (struct own in settings.c), */
+#define PASS         (OWN + 26)    /* the count of the passes after them, */
+#define TABLES       (LOWER + 0x584) /* and what its calibration has measured (struct tables, and the first eight bytes */
+#define TABLES_SIZE  168u          /* of struct motor, in motor.c), */
+#define STORED       0x0001F8E4u   /* the options in the flash memory, then the tables; and once more 0x400 further on */
 #define PKT          0x20000524u
+#define OPTIONS      (PKT + 0x11)  /* the firmware's options: bit 0 it reports by MIDI */
 #define DECK         (PKT + 0x54)
 #define QUEUE        (PKT + 0x59)  /* USB-MIDI output queue: 100 packets of 4 bytes, */
 #define QUEUE_WRITE  (PKT + 0x1E9) /* its write index */
@@ -42,7 +53,6 @@ extern volatile uint32_t adc_task_calls; /* harness.ld */
 #define TORQUE       (ADC + 0x22)  /* torque limit, 16 bits */
 #define BRAKE70      (ADC + 0x24)
 #define BRAKE        (ADC + 0x25)  /* brake time in tenths */
-#define REPORTED     (ADC + 0x26)  /* the patch's: the values last reported, 2 bytes */
 #define PITCH_BEND   (ADC + 0x2A)  /* the patch's: a MIDI pitch bend in effect (bit 15) and its value, 16 bits */
 #define RATE         (ADC + 0x30)  /* brake ramp, 32 bits */
 #define ADC_PERIOD   (ADC + 0x34)  /* the target period, 32 bits, */
@@ -52,8 +62,7 @@ extern volatile uint32_t adc_task_calls; /* harness.ld */
 #define PERIOD       0x200004ECu   /* the target period */
 #define RAMP_COPY    0x200004F0u   /* and the ramp's again, 32 bits each */
 #define SPEED        0x20000B91u   /* the patch's speed state, */
-#define BLINK        0x20000BB3u   /* blink clock */
-#define SPEED_REP    0x20000BBFu   /* and CC 88 value last reported */
+#define BLINK        0x20000BB3u   /* and blink clock */
 #define STARTUP      0x20000BA0u   /* 16 bits; while nonzero, the ADC task calls the handlers for every reading */
 #define ACT_A        0x20000BBAu   /* set by 0xB208, which the handlers call */
 #define ACT_B        0x20000BBBu
@@ -65,11 +74,23 @@ extern volatile uint32_t adc_task_calls; /* harness.ld */
 #define HELD         0x20000BF2u   /* panel state + 0x2A: the buttons down, bit 2 45, bit 6 33 */
 #define LEVELS       0x20000C1Eu   /* 4 bytes for each of the 8 pads: its red, green and blue, and another LED */
 #define PAD_NEXT     0x20000C3Fu   /* the pad whose levels go to the controller next, or 0x8F: its setup command */
+#define DIGITS       0x20000C47u   /* what the display shows, a byte for each of the four digits */
 #define LEDS         0x20000C4Bu   /* bit 7 33, bit 6 45, bit 1 Pitch Reset */
+#define ROW          0x20000C4Cu   /* the row of LEDs that is lit, of which the patch has its own */
 #define MODE         0x20000C4Du   /* display mode: 5 torque, 6 brake time */
 #define TIMEOUT      0x20000C52u   /* 16 bits, the display mode's */
 #define IDLE         0x20000C56u   /* 16 bits, cleared by 0xB208 */
+#define NO_PITCH     0x20000C5Au   /* bit 0 set while the display does not show the pitch */
+#define SHOWN_PITCH  0x20000B80u   /* for the pitch that a computer sends: the one that the display shows */
+#define PADS         0x20000BCFu   /* panel state + 7: the pads that have been pressed */
+#define SETTINGS     0x0001F800u   /* the firmware's settings in the flash memory, twice in 2 KiB */
 #define PP_NOTE      0x20000C65u   /* bit 3: a Platter Play note set the motor's period */
+#define TICKED       0x20000B8Cu   /* set by the interrupt handler every 250 microseconds, for the main loop */
+#define COUNTDOWN    0x20000BACu   /* what the handler's call counts down */
+#define PINS         0x20005000u   /* for 0x400FF000, where the ports are (run_tests.py): */
+#define ROW_PINS     (PINS + 0x40) /* port B, with those that switch the six rows of LEDs, */
+#define SEGMENT_PINS (PINS + 0x80) /* and port C, with those for the eight LEDs in a row */
+#define TIMER        0x20005100u   /* for 0x40039000, TPM1, the strobe's timer: +8 its MOD, +0x10 its C0V */
 #define SCB_CCR      0xE000ED14u
 
 #define DISPATCHER   0x00008EA1u   /* firmware functions, Thumb */
@@ -80,7 +101,9 @@ extern volatile uint32_t adc_task_calls; /* harness.ld */
 #define DIAL_TABLE   0x00010A8Cu
 #define MAIN_LOOP_BL 0x000061F2u
 #define BUTTON_TASK  0x0000BEF1u
-#define STROBE_33    0x0000B8F8u   /* in 0xB890: the strobe's MOD for 33 1/3 */
+#define ROW_BL       0x0000CBE6u   /* in the interrupt handler of the 250 microseconds */
+#define ROW_TASK     0x00004295u   /* the main loop's part for the rows of LEDs */
+#define STROBE       0x0000B891u
 
 #define B(a) (*(volatile uint8_t *)(a))
 #define H(a) (*(volatile uint16_t *)(a))
@@ -88,19 +111,19 @@ extern volatile uint32_t adc_task_calls; /* harness.ld */
 
 enum { OP_END, OP_RESET, OP_SEND, OP_CONSUME, OP_SETEV, OP_SETMOTOR, OP_SETEN,
        OP_DIAL, OP_TICK, OP_DRAIN, OP_RESYNC, OP_POKE, OP_BUTTONS, OP_SENDBT,
-       OP_CALL, OP_CALLBL, OP_STROBE, OP_SENDFADER, OP_SYSEX, OP_PADS };
+       OP_CALL, OP_CALLBL, OP_STROBE, OP_SENDFADER, OP_SYSEX, OP_PADS, OP_ROWS };
 
 /* harness_asm.S: a bit set = register not preserved; r2 and r3 from fw_args;
    the r0-r3 the function returns in fw_out, r0 also as fw_result */
 uint32_t call_firmware(uint32_t a0, uint32_t a1, uint32_t fn);
 extern uint32_t fw_result, fw_out[4], fw_args[2];
 
-/* The strobe's timer, TPM1, as far as 0xB890 uses it: +8 MOD, +0x10 C0V. */
-static volatile uint32_t tpm[5];
 static uint32_t step_result; /* the r0 of a call step */
 static uint8_t sent[32];     /* what a pads step's firmware gives for the pads' LEVELS, */
 static uint32_t setup;       /* and for the setup command's three bytes, */
 static int pads_sent;        /* in a pads step */
+static uint32_t lit[6][2];   /* a row's pin and its LEDs', for six rows in turn, */
+static int rows_lit;         /* in a rows step */
 
 static void sh_write0(const char *s)
 {
@@ -171,16 +194,18 @@ static uint8_t is_shown[FW_RAM_END - FW_RAM_START]; /* shown(), for each byte of
 
 /* What the trace shows apart from the hash: the bytes that the patch and the
    firmware's own button task and dial handlers may change, the ones where the
-   patch keeps a MIDI pitch bend and has the firmware report it, and the pads'
-   colors and levels. */
+   patch keeps a MIDI pitch bend and has the firmware report it, the pads'
+   colors and levels, the display's digits, and the row of LEDs that is lit. */
 static int shown(uint32_t a)
 {
   return a == EVENT || a == MOTOR || a == PANEL22 || a == ENABLE || a == CC0 || a == CC1 || a == ACT_A || a == ACT_B ||
          a == MODE || (a >= TIMEOUT && a < TIMEOUT + 2) || (a >= IDLE && a < IDLE + 2) ||
          (a >= TORQUE_POS && a < TORQUE_POS + 2) || (a >= BRAKE_POS && a < BRAKE_POS + 2) ||
-         (a >= TORQUE && a < REPORTED + 2) || (a >= RATE && a < ADC_PERIOD + 4) || (a >= QUEUE && a <= QUEUE_READ) ||
-         (a >= RAMP_PERIOD && a < RAMP_COPY + 4) || a == SPEED || a == BLINK || a == SPEED_REP || a == HELD ||
-         a == LEDS || (a >= MOTION + 4 && a < MOTION + 8) || (a >= MOTION + 0xA && a < MOTION + 0xC) ||
+         (a >= TORQUE && a <= BRAKE) || (a >= RATE && a < ADC_PERIOD + 4) || (a >= QUEUE && a <= QUEUE_READ) ||
+         (a >= RAMP_PERIOD && a < RAMP_COPY + 4) || a == SPEED || a == BLINK || a == HELD || a == PADS ||
+         (a >= DIGITS && a <= ROW) || a == NO_PITCH || (a >= SHOWN_PITCH && a < SHOWN_PITCH + 4) ||
+         (a >= MOTION + 4 && a < MOTION + 8) ||
+         (a >= MOTION + 0xA && a < MOTION + 0xC) ||
          (a >= PITCH_BEND && a < PITCH_BEND + 2) || (a >= BEND_REPORT && a < BEND_REPORT + 4) ||
          (a >= COLORS && a < COLORS_END) || (a >= LEVELS && a < LEVELS + 32 && (a - LEVELS) % 4 != 3);
 }
@@ -199,6 +224,15 @@ static uint32_t ram_hash(uint32_t a, uint32_t end, int rest)
   return h;
 }
 
+/* And over the flash memory's part for settings, without the patch's. */
+static uint32_t settings_hash(void)
+{
+  uint32_t h = 2166136261u;
+  for (uint32_t a = SETTINGS; a < SETTINGS + 0x800; ++a)
+    h = (h ^ ((a & 0x3FFu) - (STORED & 0x3FFu) < 4 + TABLES_SIZE ? 0 : B(a))) * 16777619u;
+  return h;
+}
+
 static uint32_t last_write; /* the queue's write index at the last trace */
 
 static void trace(uint32_t step, uint32_t regs)
@@ -210,6 +244,7 @@ static void trace(uint32_t step, uint32_t regs)
   put_field("en", B(ENABLE), 2);
   put_field("ri", B(RING_INDEX), 2);
   put_field("h", ram_hash(FW_RAM_START, FW_RAM_END, 1), 8);
+  put_field("hs", settings_hash(), 8);
   put_field("r", regs, 3);
   put_field("p0", H(TORQUE_POS), 4);
   put_field("p1", H(BRAKE_POS), 4);
@@ -233,7 +268,6 @@ static void trace(uint32_t step, uint32_t regs)
   put_field("pn", B(PP_NOTE), 2);
   put_field("s0", B(SPEED), 2);
   put_field("s1", B(BLINK), 2);
-  put_field("s2", B(SPEED_REP), 2);
   put_field("lb", B(LEDS), 2);
   put_field("tg", W(TARGET), 8);
   put_field("ap", W(ADC_PERIOD), 8);
@@ -244,12 +278,26 @@ static void trace(uint32_t step, uint32_t regs)
   put_field("m6", H(MOTION + 6), 4);
   put_field("dv", H(MOTION + 0xA), 4);
   put_field("fr", step_result, 8);
-  put_field("sm", tpm[2], 8);
-  put_field("sc", tpm[4], 8);
+  put_field("sm", W(TIMER + 8), 8);
+  put_field("sc", W(TIMER + 0x10), 8);
   put_field("pb", H(PITCH_BEND), 4);
   put_field("pr", H(BEND_REPORT), 4);
   put_field("pe", H(BEND_REPORT + 2), 4);
   put_field("cl", ram_hash(COLORS, COLORS_END, 0), 8);
+  put_str(" ow=");
+  for (uint32_t i = 0; i < 26; ++i)
+    put_hex(B(OWN + i), 2);
+  put_str(" dg=");
+  for (uint32_t i = 0; i < 4; ++i)
+    put_hex(B(DIGITS + i), 2);
+  put_field("np", B(NO_PITCH), 2);
+  put_field("lp", W(SHOWN_PITCH), 8);
+  put_field("pa", B(PADS), 2);
+  put_field("f0", W(STORED), 8);
+  put_field("f1", W(STORED + 0x400), 8);
+  put_field("kt", ram_hash(TABLES, TABLES + TABLES_SIZE, 0), 8);
+  put_field("k0", ram_hash(STORED + 4, STORED + 4 + TABLES_SIZE, 0), 8);
+  put_field("k1", ram_hash(STORED + 0x404, STORED + 0x404 + TABLES_SIZE, 0), 8);
   put_str(" lv=");
   uint8_t level[24];
   for (uint32_t i = 0; i < 24; ++i)
@@ -260,6 +308,15 @@ static void trace(uint32_t step, uint32_t regs)
   if (pads_sent)
     put_pads(sent, 4);
   else
+    put_str("-");
+  put_str(" rw=");
+  for (uint32_t i = 0; i < 6 && rows_lit; ++i) {
+    put_str(i ? "," : "");
+    put_hex(lit[i][0], 5);
+    put_str(":");
+    put_hex(lit[i][1], 4);
+  }
+  if (!rows_lit)
     put_str("-");
   /* the packets queued since the last trace */
   put_str(" q=");
@@ -306,6 +363,23 @@ static uint32_t bl_target(uint32_t a)
   return (a + 4 + offset) | 1;
 }
 
+/* A port's pins after a call, from those before it: at +4 is what the call has
+   set, at +8 what it has cleared before that. */
+static uint32_t pins(uint32_t port, uint32_t before)
+{
+  uint32_t now = (before & ~W(port + 8)) | W(port + 4);
+  W(port + 4) = W(port + 8) = 0;
+  return now;
+}
+
+/* The display's memory with something else in it, or as it was again. */
+static void other_display(void)
+{
+  for (uint32_t a = DIGITS; a <= LEDS; ++a)
+    B(a) = (uint8_t)~B(a);
+  B(NO_PITCH) ^= 1;
+}
+
 void harness_main(void)
 {
   W(SCB_CCR) |= 1u << 3; /* UNALIGN_TRP */
@@ -316,7 +390,7 @@ void harness_main(void)
   const uint32_t *p = scenarios;
   for (uint32_t step = 0;; ++step) {
     step_result = 0;
-    pads_sent = 0;
+    pads_sent = rows_lit = 0;
     setup = 0;
     switch (*p++) {
     case OP_END:
@@ -325,15 +399,27 @@ void harness_main(void)
     case OP_RESET:
       for (uint32_t a = FW_RAM_START; a < FW_RAM_END; a += 4)
         W(a) = 0;
+      for (uint32_t a = LOWER; a < LOWER + 0x1000; a += 4)
+        W(a) = 0;
       last_write = 0;
       B(DECK) = (uint8_t)p[0];
       B(MOTOR) = (uint8_t)p[1];
       B(EVENT) = (uint8_t)p[2];
       B(ENABLE) = (uint8_t)p[3];
       B(SPEED_BYTE) = (uint8_t)p[4];
-      p += 5;
-      for (uint32_t i = 0; i < 5; ++i)
-        tpm[i] = 0;
+      B(OPTIONS) = 1;
+      if (p[5] < 128) { /* the patch's settings, as at power-on with these options stored; 255 in the stock image */
+        B(OWN) = (uint8_t)p[5];
+        B(OWN + 3) = 0xFF;
+        B(OWN + 5) = (uint8_t)((p[5] & 3) << 5);
+        B(OWN + 7) = B(OWN + 20) = 64;
+        B(OWN + 8) = p[5] & 4 ? 127 : 0;
+        for (uint32_t i = 9; i < 17; ++i)
+          B(OWN + i) = 0xFF;
+        B(OWN + 17) = 128;
+      }
+      p += 6;
+      W(TIMER + 8) = W(TIMER + 0x10) = 0;
       trace(step, 0);
       break;
     case OP_SEND: {
@@ -376,7 +462,8 @@ void harness_main(void)
       trace(step, regs);
       break;
     }
-    case OP_TICK: /* the main loop's call at 0x61F2 */
+    case OP_TICK: /* the main loop's call at 0x61F2; every eighth one reports, this one */
+      B(PASS) = 0;
       trace(step, call_firmware(0, 0, main_loop_call));
       break;
     case OP_DRAIN: /* USB sends what is queued */
@@ -439,30 +526,12 @@ void harness_main(void)
       trace(step, regs);
       break;
     }
-    case OP_STROBE: { /* 0xB890 at 33 1/3 from 0xB8F8, with the timer's MOD and C0V */
-      tpm[2] = p[0];
-      tpm[4] = p[1];
+    case OP_STROBE: /* the strobe, with its timer's MOD and C0V */
+      W(TIMER + 8) = p[0];
+      W(TIMER + 0x10) = p[1];
       p += 2;
-      uint32_t regs = 0, mod, want, code = H(STROBE_33 + 2);
-      if (H(STROBE_33) == 0x6899u && (code & 0xFF00u) == 0x4A00u) { /* ldr r1, [r3, #8]; ldr r2, [pc, #imm] */
-        mod = tpm[2];
-        want = W(((STROBE_33 + 2 + 4) & ~3u) + 4 * (code & 0xFFu));
-      } else {
-        fw_args[1] = (uint32_t)tpm; /* r3 */
-        regs = call_firmware(0, 0, bl_target(STROBE_33));
-        fw_args[1] = 0;
-        if (fw_out[3] != (uint32_t)tpm)
-          regs |= 0x200; /* r3 not kept */
-        mod = fw_out[1];
-        want = fw_out[2];
-      }
-      if (mod != want) { /* 0xB8FC-0xB920 */
-        tpm[4] = 0xBB8;
-        tpm[2] = want;
-      }
-      trace(step, regs);
+      trace(step, call_firmware(0, 0, STROBE));
       break;
-    }
     case OP_SENDFADER: { /* a packet, then the pitch fader's halves where the ADC task leaves them, then a function */
       uint32_t source = p[0], plus = p[5], minus = p[6], fn = p[7];
       B(PKT + 5) = (uint8_t)p[1];
@@ -513,6 +582,26 @@ void harness_main(void)
       }
       B(PAD_NEXT) = next;
       pads_sent = 1;
+      trace(step, regs);
+      break;
+    }
+    case OP_ROWS: { /* seven times 250 microseconds, and the last six rows: the interrupt's call in the middle of a pass,
+                       where the display's memory can hold what is not to be seen, then the main loop's part */
+      uint32_t regs = 0, row = pins(ROW_PINS, 0), leds = pins(SEGMENT_PINS, 0);
+      for (uint32_t i = 0; i < 7; ++i) {
+        other_display();
+        regs |= call_firmware(COUNTDOWN, 0, bl_target(ROW_BL));
+        other_display();
+        B(TICKED) = 1;
+        regs |= call_firmware(0, 0, ROW_TASK);
+        row = pins(ROW_PINS, row);
+        leds = pins(SEGMENT_PINS, leds);
+        if (i) {
+          lit[i - 1][0] = row;
+          lit[i - 1][1] = leds;
+        }
+      }
+      rows_lit = 1;
       trace(step, regs);
       break;
     }
