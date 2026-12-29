@@ -8,18 +8,19 @@ ENTRY(midi_in)
 PHDRS
 {
   hook_428c PT_LOAD; hook_42a2 PT_LOAD; hook_42ea PT_LOAD; spare_43e8 PT_LOAD; hook_4a48 PT_LOAD; hook_4c54 PT_LOAD;
-  hook_53c8 PT_LOAD; spare_5444 PT_LOAD; hook_563c PT_LOAD; hook_5648 PT_LOAD; hook_5cca PT_LOAD; hook_604a PT_LOAD;
-  hook_6076 PT_LOAD; hook_6090 PT_LOAD; hook_609e PT_LOAD; spare_6118 PT_LOAD; hook_61de PT_LOAD; hook_61ea PT_LOAD;
-  hook_61f2 PT_LOAD; hook_63c6 PT_LOAD; hook_674e PT_LOAD; hook_676c PT_LOAD; spare_6c1c PT_LOAD; spare_6ff0 PT_LOAD;
-  hook_7812 PT_LOAD; hook_7840 PT_LOAD; spare_7bb8 PT_LOAD; hook_89b4 PT_LOAD; hook_8ea2 PT_LOAD; hook_9de0 PT_LOAD;
-  hook_af0a PT_LOAD; hook_af10 PT_LOAD; hook_af60 PT_LOAD; hook_af66 PT_LOAD; hook_afec PT_LOAD; hook_b04c PT_LOAD;
+  hook_53c8 PT_LOAD; spare_5444 PT_LOAD; spare_5554 PT_LOAD; hook_563c PT_LOAD; hook_5648 PT_LOAD; hook_5cca PT_LOAD;
+  hook_604a PT_LOAD; hook_6076 PT_LOAD; hook_6090 PT_LOAD; hook_609e PT_LOAD; spare_6118 PT_LOAD; hook_61de PT_LOAD;
+  hook_61e6 PT_LOAD; hook_61ea PT_LOAD; hook_61f2 PT_LOAD; hook_63c6 PT_LOAD; hook_674e PT_LOAD; hook_676c PT_LOAD;
+  spare_6924 PT_LOAD; spare_6c1c PT_LOAD; spare_6fc0 PT_LOAD; spare_732c PT_LOAD; hook_7812 PT_LOAD;
+  hook_7840 PT_LOAD; spare_7bb8 PT_LOAD; hook_89b4 PT_LOAD; hook_8ea2 PT_LOAD; hook_9dda PT_LOAD; hook_af0a PT_LOAD;
+  hook_af10 PT_LOAD; hook_af60 PT_LOAD; hook_af66 PT_LOAD; hook_afec PT_LOAD; hook_b04c PT_LOAD; spare_b0e4 PT_LOAD;
   hook_b57a PT_LOAD; hook_b582 PT_LOAD; spare_b640 PT_LOAD; hook_b8be PT_LOAD; hook_b8f8 PT_LOAD; hook_b908 PT_LOAD;
   hook_b960 PT_LOAD; hook_b968 PT_LOAD; hook_b970 PT_LOAD; hook_bd3a PT_LOAD; hook_be00 PT_LOAD; hook_be90 PT_LOAD;
   hook_becc PT_LOAD; hook_c180 PT_LOAD; hook_c35a PT_LOAD; hook_c6b6 PT_LOAD; hook_c73c PT_LOAD; hook_cbe6 PT_LOAD;
   hook_cdce PT_LOAD; hook_cdfc PT_LOAD; spare_d3a0 PT_LOAD; spare_d448 PT_LOAD; spare_d638 PT_LOAD;
   spare_d6c0 PT_LOAD; spare_d784 PT_LOAD; spare_d920 PT_LOAD; spare_d960 PT_LOAD; spare_dc24 PT_LOAD;
   spare_dfec PT_LOAD; spare_e2ac PT_LOAD; spare_e304 PT_LOAD; spare_e370 PT_LOAD; spare_e460 PT_LOAD;
-  spare_e66c PT_LOAD; spare_f078 PT_LOAD; spare_f0a8 PT_LOAD; spare_f80c PT_LOAD; spare_f8b4 PT_LOAD;
+  spare_e66c PT_LOAD; spare_f078 PT_LOAD; spare_f0a8 PT_LOAD; spare_f7f4 PT_LOAD; spare_f8b4 PT_LOAD;
   spare_f93c PT_LOAD; spare_f9a0 PT_LOAD; hook_10a94 PT_LOAD; patch PT_LOAD;
 }
 SECTIONS
@@ -32,6 +33,7 @@ SECTIONS
   .hook.4c54 0x00004C54 : { KEEP(*(.hook.4c54)) } :hook_4c54
   .hook.53c8 0x000053C8 : { KEEP(*(.hook.53c8)) } :hook_53c8
   .spare.5444 0x00005444 : { KEEP(*(.spare.5444)) } :spare_5444
+  .spare.5554 0x00005554 : { KEEP(*(.spare.5554)) } :spare_5554
   .hook.563c 0x0000563C : { KEEP(*(.hook.563c)) } :hook_563c
   .hook.5648 0x00005648 : { KEEP(*(.hook.5648)) } :hook_5648
   .hook.5cca 0x00005CCA : { KEEP(*(.hook.5cca)) } :hook_5cca
@@ -41,25 +43,29 @@ SECTIONS
   .hook.609e 0x0000609E : { KEEP(*(.hook.609e)) } :hook_609e
   .spare.6118 0x00006118 : { KEEP(*(.spare.6118)) } :spare_6118
   .hook.61de 0x000061DE : { KEEP(*(.hook.61de)) } :hook_61de
+  .hook.61e6 0x000061E6 : { KEEP(*(.hook.61e6)) } :hook_61e6
   .hook.61ea 0x000061EA : { KEEP(*(.hook.61ea)) } :hook_61ea
   .hook.61f2 0x000061F2 : { KEEP(*(.hook.61f2)) } :hook_61f2
   .hook.63c6 0x000063C6 : { KEEP(*(.hook.63c6)) } :hook_63c6
   .hook.674e 0x0000674E : { KEEP(*(.hook.674e)) } :hook_674e
   .hook.676c 0x0000676C : { KEEP(*(.hook.676c)) } :hook_676c
+  .spare.6924 0x00006924 : { KEEP(*(.spare.6924)) } :spare_6924
   .spare.6c1c 0x00006C1C : { KEEP(*(.spare.6c1c)) } :spare_6c1c
-  .spare.6ff0 0x00006FF0 : { KEEP(*(.spare.6ff0)) } :spare_6ff0
+  .spare.6fc0 0x00006FC0 : { KEEP(*(.spare.6fc0)) } :spare_6fc0
+  .spare.732c 0x0000732C : { KEEP(*(.spare.732c)) } :spare_732c
   .hook.7812 0x00007812 : { KEEP(*(.hook.7812)) } :hook_7812
   .hook.7840 0x00007840 : { KEEP(*(.hook.7840)) } :hook_7840
   .spare.7bb8 0x00007BB8 : { KEEP(*(.spare.7bb8)) } :spare_7bb8
   .hook.89b4 0x000089B4 : { KEEP(*(.hook.89b4)) } :hook_89b4
   .hook.8ea2 0x00008EA2 : { KEEP(*(.hook.8ea2)) } :hook_8ea2
-  .hook.9de0 0x00009DE0 : { KEEP(*(.hook.9de0)) } :hook_9de0
+  .hook.9dda 0x00009DDA : { KEEP(*(.hook.9dda)) } :hook_9dda
   .hook.af0a 0x0000AF0A : { KEEP(*(.hook.af0a)) } :hook_af0a
   .hook.af10 0x0000AF10 : { KEEP(*(.hook.af10)) } :hook_af10
   .hook.af60 0x0000AF60 : { KEEP(*(.hook.af60)) } :hook_af60
   .hook.af66 0x0000AF66 : { KEEP(*(.hook.af66)) } :hook_af66
   .hook.afec 0x0000AFEC : { KEEP(*(.hook.afec)) } :hook_afec
   .hook.b04c 0x0000B04C : { KEEP(*(.hook.b04c)) } :hook_b04c
+  .spare.b0e4 0x0000B0E4 : { KEEP(*(.spare.b0e4)) } :spare_b0e4
   .hook.b57a 0x0000B57A : { KEEP(*(.hook.b57a)) } :hook_b57a
   .hook.b582 0x0000B582 : { KEEP(*(.hook.b582)) } :hook_b582
   .spare.b640 0x0000B640 : { KEEP(*(.spare.b640)) } :spare_b640
@@ -96,7 +102,7 @@ SECTIONS
   .spare.e66c 0x0000E66C : { KEEP(*(.spare.e66c)) } :spare_e66c
   .spare.f078 0x0000F078 : { KEEP(*(.spare.f078)) } :spare_f078
   .spare.f0a8 0x0000F0A8 : { KEEP(*(.spare.f0a8)) } :spare_f0a8
-  .spare.f80c 0x0000F80C : { KEEP(*(.spare.f80c)) } :spare_f80c
+  .spare.f7f4 0x0000F7F4 : { KEEP(*(.spare.f7f4)) } :spare_f7f4
   .spare.f8b4 0x0000F8B4 : { KEEP(*(.spare.f8b4)) } :spare_f8b4
   .spare.f93c 0x0000F93C : { KEEP(*(.spare.f93c)) } :spare_f93c
   .spare.f9a0 0x0000F9A0 : { KEEP(*(.spare.f9a0)) } :spare_f9a0

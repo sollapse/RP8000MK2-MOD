@@ -43,7 +43,7 @@ set(HOOKS
   0x6090 fcf7e8fa   # bl 0x2664 (its green), in 0x5fd8
   0x609e fcf7e1fa   # bl 0x2664 (its blue), in 0x5fd8
   0x61de fef77bfb   # bl 0x48d8 (the LED update), in the main loop
-  0x61ea 04f03ffe   # bl 0xae6c (the motor), in the main loop
+  0x61e6 05f083fe04f03ffe  # bl 0xbef0 (the button task); bl 0xae6c (the motor), in the main loop
   0x61f2 05f02dfa   # bl 0xb650 (the ADC task), in the main loop
   0x63c6 00f0e3f8   # bl 0x6590 (loads the settings), at power-on
   0x674e fbf791fa   # bl 0x1c74 (programs the flash memory), in 0x6674 (stores the settings)
@@ -52,7 +52,7 @@ set(HOOKS
   0x7840 fff776fe   # bl 0x7530 (note 3's Note On), in 0x761c's report of the speed
   0x89b4 fef7bafc   # bl 0x732c (the options menu's pads), in 0x894c
   0x8ea2 824c0190   # ldr r4, [pc, #0x208]; str r0, [sp, #4], in the MIDI packet dispatcher
-  0x9de0 40237355   # movs r3, #0x40; strb r3, [r6, r5], in 0x921e (the options menu drops the dial's turn)
+  0x9dda 011c0028   # adds r1, r0, #0; cmp r0, #0, in 0x921e (the dial: whether the options menu is on)
   0xaf0a fff731ff   # bl 0xad70 (the brake), in the motor's routine 0xae6c
   0xaf10 fff77eff   # bl 0xae10 (the motor off), in 0xae6c
   0xaf60 01f094fc   # bl 0xc88c (the ramps of the brake time), in 0xae6c
@@ -80,18 +80,23 @@ set(HOOKS
   0xcdfc fff71cff   # bl 0xcc38 (an edge of its other signal), in 0xcd74
   0x10a94 49b6000041b60000)  # .word 0xb649, 0xb641: the ADC task's handlers for the pitch fader's halves
 # The places of functions that nothing in the firmware calls or points to, or
-# only what the patch replaces (0xb640, two functions, by the hook at 0x10a94,
-# and 0xf93c by the one at 0xf9a0), and that the patch does not call itself, and
-# 0x5444, the part of the LED update for display modes that nothing sets: each
-# one's address (a multiple of 4) and its size. A part of the patch there
+# only what the patch replaces (0x732c by the hook at 0x89b4, 0xb640, two
+# functions, by the one at 0x10a94, and 0xf93c by the part at 0xf9a0), and that
+# the patch does not call itself; and 0x5444, the part of the LED update for
+# display modes that nothing sets, with 0x5554, constants that only it has read.
+# Of each, its address (a multiple of 4) and its size. A part of the patch there
 # replaces as many of its bytes as it has.
 set(SPARE
   0x43e8 76
   0x5444 230
+  0x5554 16
   0x6118 68
+  0x6924 36
   0x6c1c 60
-  0x6ff0 36
+  0x6fc0 84
+  0x732c 260
   0x7bb8 32
+  0xb0e4 20
   0xb640 16
   0xd3a0 122
   0xd448 82
@@ -109,7 +114,7 @@ set(SPARE
   0xe66c 56
   0xf078 24
   0xf0a8 164
-  0xf80c 132
+  0xf7f4 156
   0xf8b4 136
   0xf93c 24
   0xf9a0 244)

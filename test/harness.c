@@ -5,9 +5,9 @@
    calls the firmware's code as the firmware's main loop does: the MIDI packet
    dispatcher at 0x8EA0; the ADC task's steps for a new reading of a dial or of
    a half of the pitch fader (the filter at 0xB1C4, then the handler from the
-   table at 0x10A8C); and the function the main loop calls at 0x61F2, which is
+   table at 0x10A8C); and the functions the main loop calls at 0x61F2, which is
    the ADC task in the stock image and the patch's report task in the patched
-   one; the button task at 0xBEF0; the refresh of the pads' levels at 0x5FD8,
+   one, and at 0x61E6, the button task; the refresh of the pads' levels at 0x5FD8,
    and 0x55E8, which gives what goes to the pads' controller for a level, and
    its setup command; the interrupt handler's call at 0xCBE6 and 0x4294, which
    light the rows of LEDs, with RAM in place of their pins; 0xB890, which sets
@@ -31,9 +31,13 @@ extern volatile uint32_t adc_task_calls; /* harness.ld */
 #define FW_RAM_END   0x20003000u
 #define LOWER        0x20004000u   /* for 0x1FFFF000-0x1FFFFFFF (run_tests.py) */
 #define OWN          (LOWER + 0x400) /* the patch's settings, 26 bytes (struct own in settings.c), */
-#define PASS         (OWN + 26)    /* the count of the passes after them, */
-#define TABLES       (LOWER + 0x584) /* and what its calibration has measured (struct tables, and the first eight bytes */
-#define TABLES_SIZE  168u          /* of struct motor, in motor.c), */
+#define PASS         (OWN + 26)    /* the count of the passes after them, whether SHIFT + START/STOP is held */
+#define KEYS         (OWN + 27)    /* down, */
+#define REPLY        (OWN + 28)    /* the packet of the control's memory that is due, 16 bits, */
+#define TO_STORE     (OWN + 30)    /* the options that are to be stored, */
+#define MEMORY       (LOWER + 0x224) /* the control's memory, as far as it goes out by SysEx: 2776 bytes, */
+#define TABLES       (LOWER + 0x4BC) /* and what its calibration has measured (PLACES, struct tables, and the first sixteen */
+#define TABLES_SIZE  376u          /* bytes of struct motor, in motor.c), */
 #define STORED       0x0001F8E4u   /* the options in the flash memory, then the tables; and once more 0x400 further on */
 #define PKT          0x20000524u
 #define OPTIONS      (PKT + 0x11)  /* the firmware's options: bit 0 it reports by MIDI */
@@ -44,6 +48,7 @@ extern volatile uint32_t adc_task_calls; /* harness.ld */
 #define RING_INDEX   (PKT + 0x37B) /* TT LINK ring's write index */
 #define COLORS       (PKT + 0x382) /* the pads' colors, */
 #define COLORS_END   (COLORS + 640) /* 160 bytes for each deck */
+#define TURNED       (PKT + 0x602) /* the scroll dial, 0x40 and its steps since it was last read */
 #define CC0          (PKT + 0x607) /* the torque dial's MIDI value */
 #define CC1          (PKT + 0x609) /* the brake dial's */
 #define BEND_REPORT  (PKT + 0x60C) /* the pitch bend the firmware reports, 16 bits; +2 the one it last sent */
@@ -100,7 +105,7 @@ extern volatile uint32_t adc_task_calls; /* harness.ld */
 #define BRAKE_DIAL   0x0000B31Du
 #define DIAL_TABLE   0x00010A8Cu
 #define MAIN_LOOP_BL 0x000061F2u
-#define BUTTON_TASK  0x0000BEF1u
+#define BUTTON_BL    0x000061E6u   /* in the main loop */
 #define ROW_BL       0x0000CBE6u   /* in the interrupt handler of the 250 microseconds */
 #define ROW_TASK     0x00004295u   /* the main loop's part for the rows of LEDs */
 #define STROBE       0x0000B891u
@@ -111,7 +116,7 @@ extern volatile uint32_t adc_task_calls; /* harness.ld */
 
 enum { OP_END, OP_RESET, OP_SEND, OP_CONSUME, OP_SETEV, OP_SETMOTOR, OP_SETEN,
        OP_DIAL, OP_TICK, OP_DRAIN, OP_RESYNC, OP_POKE, OP_BUTTONS, OP_SENDBT,
-       OP_CALL, OP_CALLBL, OP_STROBE, OP_SENDFADER, OP_SYSEX, OP_PADS, OP_ROWS };
+       OP_CALL, OP_CALLBL, OP_STROBE, OP_SENDFADER, OP_SYSEX, OP_PADS, OP_ROWS, OP_REPLY };
 
 /* harness_asm.S: a bit set = register not preserved; r2 and r3 from fw_args;
    the r0-r3 the function returns in fw_out, r0 also as fw_result */
@@ -203,7 +208,7 @@ static int shown(uint32_t a)
          (a >= TORQUE_POS && a < TORQUE_POS + 2) || (a >= BRAKE_POS && a < BRAKE_POS + 2) ||
          (a >= TORQUE && a <= BRAKE) || (a >= RATE && a < ADC_PERIOD + 4) || (a >= QUEUE && a <= QUEUE_READ) ||
          (a >= RAMP_PERIOD && a < RAMP_COPY + 4) || a == SPEED || a == BLINK || a == HELD || a == PADS ||
-         (a >= DIGITS && a <= ROW) || a == NO_PITCH || (a >= SHOWN_PITCH && a < SHOWN_PITCH + 4) ||
+         (a >= DIGITS && a <= ROW) || a == NO_PITCH || a == TURNED || (a >= SHOWN_PITCH && a < SHOWN_PITCH + 4) ||
          (a >= MOTION + 4 && a < MOTION + 8) ||
          (a >= MOTION + 0xA && a < MOTION + 0xC) ||
          (a >= PITCH_BEND && a < PITCH_BEND + 2) || (a >= BEND_REPORT && a < BEND_REPORT + 4) ||
@@ -287,12 +292,16 @@ static void trace(uint32_t step, uint32_t regs)
   put_str(" ow=");
   for (uint32_t i = 0; i < 26; ++i)
     put_hex(B(OWN + i), 2);
+  put_field("ky", B(KEYS), 2);
+  put_field("ts", B(TO_STORE), 2);
+  put_field("rq", H(REPLY), 4);
   put_str(" dg=");
   for (uint32_t i = 0; i < 4; ++i)
     put_hex(B(DIGITS + i), 2);
   put_field("np", B(NO_PITCH), 2);
   put_field("lp", W(SHOWN_PITCH), 8);
   put_field("pa", B(PADS), 2);
+  put_field("tu", B(TURNED), 2);
   put_field("f0", W(STORED), 8);
   put_field("f1", W(STORED + 0x400), 8);
   put_field("kt", ram_hash(TABLES, TABLES + TABLES_SIZE, 0), 8);
@@ -409,7 +418,7 @@ void harness_main(void)
       B(SPEED_BYTE) = (uint8_t)p[4];
       B(OPTIONS) = 1;
       if (p[5] < 128) { /* the patch's settings, as at power-on with these options stored; 255 in the stock image */
-        B(OWN) = (uint8_t)p[5];
+        B(OWN) = B(TO_STORE) = (uint8_t)p[5];
         B(OWN + 3) = 0xFF;
         B(OWN + 5) = (uint8_t)((p[5] & 3) << 5);
         B(OWN + 7) = B(OWN + 20) = 64;
@@ -496,7 +505,7 @@ void harness_main(void)
       B(HELD) = (uint8_t)p[0];
       B(EVENT) = B(EVENT) | (uint8_t)p[1];
       p += 2;
-      trace(step, call_firmware(0, 0, BUTTON_TASK));
+      trace(step, call_firmware(0, 0, bl_target(BUTTON_BL)));
       break;
     }
     case OP_SENDBT: { /* a packet, then a press of the buttons down and the button task, then none down */
@@ -509,7 +518,7 @@ void harness_main(void)
       B(HELD) = (uint8_t)p[5];
       B(EVENT) = B(EVENT) | (uint8_t)p[6];
       p += 7;
-      regs |= call_firmware(0, 0, BUTTON_TASK);
+      regs |= call_firmware(0, 0, bl_target(BUTTON_BL));
       B(HELD) = 0;
       trace(step, regs);
       break;
@@ -602,6 +611,25 @@ void harness_main(void)
         }
       }
       rows_lit = 1;
+      trace(step, regs);
+      break;
+    }
+    case OP_REPLY: { /* the main loop's call, and USB sends the queue, until the control's memory has gone; the result: how many
+                        packets that took, or the first wrong one of them. They are 4 F0 7D 06, 1388 halfwords from MEMORY on,
+                        which nothing changes between the call and here, and 5 F7 00 00 */
+      uint32_t regs = 0, wrong = 0, n = 0;
+      for (; H(REPLY) && n < 2000; ++n) {
+        uint32_t i = H(REPLY), at = QUEUE + 4 * B(QUEUE_WRITE);
+        regs |= call_firmware(0, 0, main_loop_call);
+        uint32_t v = H(MEMORY + 2 * i - 4), want = i == 1 ? 0x067DF004u : i == 1390 ? 0xF705u
+                         : 4 | v >> 14 << 8 | (v >> 7 & 127) << 16 | (v & 127) << 24;
+        uint32_t has = B(at) | (uint32_t)B(at + 1) << 8 | (uint32_t)B(at + 2) << 16 | (uint32_t)B(at + 3) << 24;
+        if (!wrong && (has != want || B(QUEUE_WRITE) != (B(QUEUE_READ) + 1) % 100))
+          wrong = 0x80000000u | i;
+        B(QUEUE_READ) = B(QUEUE_WRITE);
+      }
+      last_write = B(QUEUE_WRITE);
+      step_result = wrong ? wrong : n;
       trace(step, regs);
       break;
     }

@@ -27,8 +27,8 @@ periods doubled. So too for the pitch fader's range, by notes 8 to 10 and the
 8% and 16% buttons. Where the patched image takes the pitch from a MIDI pitch
 bend, both images get the pitch fader's readings at a position that gives the
 same target speed, and the stock image's step calls 0xB44C after them, as the
-patched image does for the pitch bend. The SysEx message for a pad's color goes
-to both, and the stock image does nothing with it.
+patched image does for the pitch bend. The SysEx messages for a pad's color and
+for the control's memory go to both, and the stock image does nothing with them.
 Checked at every step, against the model:
   - the press event, motor and START/STOP-drives-motor bytes;
   - the dials' readings and what their handlers set: the torque limit and its
@@ -40,10 +40,11 @@ Checked at every step, against the model:
     the 33 and 45 LEDs, and the period and flash of the strobe's timer;
   - the patch's settings (settings.c): its options, the settings as they are
     and as last reported, what note 16 and Control Change 90 ask of the motor's
-    control, the options menu's page and text, and the turns and stops until a
-    calibration is done; the options in the flash memory, twice, and what a
-    calibration has measured there and in the RAM (hashed); and what the
-    display shows;
+    control, the options menu's page and text, the turns and stops until a
+    calibration is done, which packet of the control's memory is to be sent
+    next, and whether SHIFT + START/STOP is held down; the options to store, and
+    those in the flash memory, twice, and what a calibration has measured there
+    and in the RAM (hashed); the scroll dial's steps; and what the display shows;
   - the patch's MIDI pitch bend, the pitch bend the firmware reports and the
     one it last sent;
   - the pads' colors, all 640 bytes of them (hashed); the levels of red, green
@@ -73,16 +74,19 @@ that the patched image is checked against the stock one there. For the
 firmware's reports (0x761C) it takes the packets the stock image queued, with
 note 3 of the report of the speed as the patched image sends it.
 For the patched image, many steps also carry values written down to expect.
+At the end the reader of the control's memory, tools/read_calibration.py, gets
+such a message, with values at the addresses that the steps use.
 """
 import functools
 import os
+import runpy
 import struct
 import subprocess
 import sys
 
 OPS = {'end': 0, 'reset': 1, 'send': 2, 'sendfw': 2, 'consume': 3, 'setev': 4, 'setmotor': 5, 'seten': 6,
        'dial': 7, 'tick': 8, 'drain': 9, 'resync': 10, 'poke': 11, 'buttons': 12, 'sendbt': 13, 'call': 14,
-       'callbl': 15, 'strobe': 16, 'sendfader': 17, 'sysex': 18, 'pads': 19, 'rows': 20}
+       'callbl': 15, 'strobe': 16, 'sendfader': 17, 'sysex': 18, 'pads': 19, 'rows': 20, 'reply': 21}
 ON, OFF, CC, BEND = 0x09, 0x08, 0x0B, 0x0E  # cable-0 USB-MIDI headers
 SYSEX = {4: 3, 5: 1, 6: 2, 7: 3}  # those of a SysEx message's packets, with their bytes: 4 the ones before the last
 DRIVER = 0x30  # and the USB driver's own
@@ -116,12 +120,17 @@ REPORTS = 0x761D  # the firmware's reports of notes and controllers, from the ma
 SYSEX_PARSER = 0x80E1  # and what it does with a whole SysEx message
 PANEL_TASK, MENU_TASK = 0x894D, 0x921F  # what calls 0x761C, or lights the options menu's pads; the pads and the dial
 LOAD_CALL, STORE, DEFAULTS_CALL = 0x63C6, 0x6675, 0xBD3A  # the settings: loaded at power-on, stored, set back
+UDIV = 0x2665  # the library's division
+# How `over` in src/motor.s begins, which the patched image has somewhere (movs r3, #255; 1: lsrs r0, r0, #1; adds r3, #1;
+# lsrs r1, r0, #11; bne 1b).
+OVER = bytes.fromhex('ff2340080133c10afbd1')
 
 PKT, ADC, MOTION = 0x20000524, 0x20000448, 0x200004A4
 # The bytes the scenarios set directly, and the model's name for each.
-POKES = {0x1F8E4: 'f0', 0x1FCE4: 'f1', MOVED + 0x400: 'options', MOVED + 0x411: 'guide', MOVED + 0x419: 'left',
-         MOVED + 0x446: 'finding',
-         **{MOVED + 0x584 + 4 * i: f'table{i}' for i in range(42)}, PKT + 0x602: 'turned', PKT + 0x610: 'pause',
+POKES = {0x1F8E4: 'f0', 0x1FCE4: 'f1', 0x1FA58: 'kind0', 0x1FE58: 'kind1', MOVED + 0x400: 'options', MOVED + 0x411: 'guide', MOVED + 0x419: 'left',
+         MOVED + 0x41B: 'ky', MOVED + 0x41E: 'ts', MOVED + 0x224: 'angle', MOVED + 0x22A: 'finding', MOVED + 0x7FC: 'record',
+         MOVED + 0xCF8: 'last', MOVED + 0xCFC: 'beyond',
+         **{MOVED + 0x4BC + 4 * i: f'table{i}' for i in range(94)}, PKT + 0x602: 'turned', PKT + 0x610: 'pause',
          0x20000BCF: 'pads', 0x20000C5A: 'np',
          PKT + 0x0E: 'usb', PKT + 0x0F: 'serato', PKT + 0x10: 'p10', PKT + 0x11: 'p11', PKT + 0x12: 'timed',
          PKT + 0x638: 'length', PKT + 0x648: 'time', PKT + 0x4A: 'pm0', PKT + 0x4C: 'pm1',
@@ -129,15 +138,16 @@ POKES = {0x1F8E4: 'f0', 0x1FCE4: 'f1', MOVED + 0x400: 'options', MOVED + 0x411: 
          ADC + 0x2C: 'ramp',
          ADC + 0x34: 'ap', 0x20000C04: 'ppn', 0x20000C16: 'count',
          ADC + 0x38: 'target', MOTION + 0x44: 'rp', MOTION + 0x48: 'pd', MOTION + 0x4C: 'rc', 0x20000BA0: 'startup',
-         0x20000BB8: 'ticks', 0x20000BBB: 'ab', 0x20000BCA: 'p02', 0x20000BE8: 'sp', 0x20000BEA: 'e2',
+         0x20000BB8: 'ticks', 0x20000BBB: 'ab', 0x20000BCA: 'p02', 0x20000BE8: 'sp', 0x20000BEA: 'e2', 0x20000BEB: 'p23',
          0x20000C4D: 'md', 0x20000C52: 'to', 0x20000C60: 'check', 0x20000C62: 'bright', 0x20000C65: 'pn',
          **{0x20000C21 + 4 * i: f'other{i}' for i in range(8)}}
 ADDRESS = {name: a for a, name in POKES.items()}
 # The fields of a trace line besides the hash, ring index and registers.
 FIELDS = ('ev', 'mo', 'en', 'p0', 'p1', 'c0', 'c1', 'tq', 'b7', 'br', 'rt', 'e2', 'aa', 'ab', 'md', 'to', 'ic',
-          'qw', 'qr', 'q', 'at', 'sp', 'hd', 'pn', 's0', 's1', 'ow', 'dg', 'np', 'lp', 'pa', 'f0', 'f1', 'kt', 'k0', 'k1',
-          'lb', 'tg', 'ap', 'pd', 'rp', 'rc', 'm4', 'm6', 'dv', 'fr', 'sm', 'sc', 'pb', 'pr', 'pe', 'cl', 'lv', 'su', 'sd',
-          'rw')
+          'qw', 'qr', 'q', 'at', 'sp', 'hd', 'pn', 's0', 's1', 'ow', 'ky', 'ts', 'rq', 'dg', 'np', 'lp', 'pa', 'tu', 'f0',
+          'f1',
+          'kt', 'k0', 'k1', 'lb', 'tg', 'ap', 'pd', 'rp', 'rc', 'm4', 'm6', 'dv', 'fr', 'sm', 'sc', 'pb', 'pr', 'pe', 'cl',
+          'lv', 'su', 'sd', 'rw')
 TEXT = ('q', 'ow', 'dg', 'lv', 'sd', 'rw')  # those that are not one number
 P11_ONLY = 0x01  # PKT+0x11, the firmware's options: bit 0 it reports by MIDI,
 P11 = 0x11  # and bit 4 the two speed buttons together select 78
@@ -154,13 +164,22 @@ OWN_NAMES = {'op': lambda b: b[OPTIONS], 'lk': lambda b: b[NOW + LOCK] >> 5, 'bh
              'ho': lambda b: b[HELD], 'fm': lambda b: b[FROM], 'pg': lambda b: b[PAGE], 'tt': lambda b: b[TEXT_TIME],
              'lf': lambda b: b[LEFT]}
 NOWHERE = -128
-# The options' bits besides the platter lock's two; MEASURED: there is a calibration.
-MAY_START, NO_16, MEASURED, SHOW_SPEED = 4, 8, 32, 64
-TURNS = 68  # those of a calibration, and its stops
-UNMEASURED = struct.pack('<II', 256, 1296 << 16 | 1024)  # what the brake and the lock go by without one
+# The options' bits besides the platter lock's two; MEASURED: there is a calibration;
+# OLD: what says so in earlier versions, whose calibration does not do: power-on takes it away.
+MAY_START, NO_16, MEASURED, SHOW_SPEED, OLD = 4, 8, 16, 64, 160
+TURNS = 84  # those of a calibration, and its stops, which come last
+KEPT = 380  # the bytes that are stored with a calibration: a word with the options, then what it has measured,
+KIND = 2 << 16  # in the last word but one, with two bytes of that: a calibration of an earlier version has not 2 there
+SENT = 1390  # the packets with the control's memory: the first, 1388 halfwords, and the last
+UNMEASURED = struct.pack('<III', 256, 96 << 16 | 1024, KIND | 0xCE1A)  # what the brake and the lock go by without one
 # What the display shows instead of the pitch: in the options menu, which options
-# the pads show, and what a press has set: off, soft, medium, firm, on; and CAL.
-MENU_TEXTS = ('000902df', '9f02098f', 'dd565600', '9edd56d2', '5d0dd6cb', '56504200', 'dd4a0000', 'd45fd000')
+# the pads show; what a press has set: the platter lock, auto start, and the
+# other options; and CAL.
+MENU_TEXTS = {'1-8': '000902df', '9-13': '9f02098f', 'LOFF': 'd0dd5656', 'SOFt': '9edd56d2', 'MEd': '5d0dd6cb',
+              'FIr': '56504200', 'AOFF': '5fdd5656', 'A On': '5f00dd4a', 'OFF': 'dd565600', 'On': 'dd4a0000',
+              'CAL': 'd45fd000'}
+TEXTS = [*MENU_TEXTS]  # by their numbers
+LOCKS, STARTS = TEXTS[2:6], TEXTS[6:8]
 SPEEDS = 16, 33, 45, 78  # what it shows for a speed
 NUMERALS = bytes.fromhex('dd09c78f1b9ede0ddf9f')  # 0 to 9, from the firmware's table at 0xFC54
 # The buttons down and pressed, (HELD, EVENT), that select a speed: 33 1/3 (or 16 2/3), 45, 78.
@@ -211,6 +230,19 @@ for _sp, _pairs in ((0x88, {**SAME_IN_ALL_RANGES, **SAME_AT_8}), (0x48, SAME_IN_
             sys.exit(f'pitch bend {_d} and the fader at {_x} differ at speed byte 0x{_sp:02x}')
 
 
+def over(t):  # 2^22 / t as `over` in src/motor.s works it out
+    halved, further = t >> 1, 0
+    while halved > 2047:
+        halved, further = halved >> 1, further + 1
+    line = 2992 - halved
+    return (2 * line - ((halved * line >> 10) * line >> 11)) >> further
+
+
+for _t in (*range(1952, 10000), *range(10000, 1 << 25, 9973), (1 << 25) - 1):
+    if not -0.006 * (1 << 22) / _t - 1 < over(_t) - (1 << 22) / _t < 0.006 * (1 << 22) / _t:
+        sys.exit(f'2^22 / {_t} is off by more than 0.6% and the rounding: {over(_t)}')
+
+
 def stored(options):  # the patch's options as the flash memory has them
     return 0x5AA50000 | (options ^ 0xFF) << 8 | options
 
@@ -218,7 +250,7 @@ def stored(options):  # the patch's options as the flash memory has them
 AS_STOCK = "the stock image's"  # as a value to expect
 
 
-def scenarios():
+def scenarios(divide):  # where the patched image has `over`
     s = []
 
     def step(op, args, want=None, note='', stock=None):
@@ -1069,7 +1101,7 @@ def scenarios():
         poke('pause', 0)
         call(PANEL_TASK, want={'lv': want[0]} if want[0] else None, note='0x894C: ' + (note or "the menu's pads"))
         poke('e2', 0x40)
-        led({'dg': want[1] if isinstance(want[1], str) else MENU_TEXTS[want[1]], 'np': 0}, 'the display')
+        led({'dg': MENU_TEXTS.get(want[1], want[1]), 'np': 0}, 'the display')
 
     def press(pad, want, note=''):
         poke('pads', pad, note=note, stock=0)
@@ -1085,53 +1117,70 @@ def scenarios():
     poke('usb', 6, note='a host has connected; the options menu')
     report(everything())
     poke('np', 1, note='the display does not show the pitch')
-    menu(('001f00,001f00,1f0000,1f0000,001f00,001f00,1f0000,1f0000', 0), "the firmware's options")
+    for options in 0x5A, 0xA5, 0xCC, 0x01, 0x00, 0xFF:  # on its own page the stock image has the same lights
+        poke('p11', options, note="others of the firmware's options")
+        poke('p23', options & 0x12)
+        menu((None, '1-8'))
+    poke('p23', 0)
+    poke('p11', 0x33)
+    menu(('001f00,001f00,1f0000,1f0000,001f00,001f00,1f0000,1f0000', '1-8'), "the firmware's options")
     rows('the rows of LEDs: the display and the buttons')
     poke('turned', 0x43, note='the dial clockwise')
     call(MENU_TASK, want={'pg': 1}, note="0x921E: the patch's options")
-    menu((lights(0, 0, 1), 1), "the patch's options")
+    menu((lights(0, 0, 1), '9-13'), "the patch's options")
+    poke('p23', 0x12)
+    menu((lights(0, 0, 1), '9-13'))
+    poke('p23', 0)
     for lock in (1, 2, 3, 0, 1, 2):
         press(0x80, {'op': lock, 'lk': lock, 'tt': 150}, 'pad 1: the platter lock')
         drain()
-        menu((lights(lock, 0, 1), 2 + lock))
+        menu((lights(lock, 0, 1), LOCKS[lock]))
     press(0x01, {'op': 6, 'bh': 1, 'tt': 150, 'q': '099b0f7f'}, 'pad 2: auto start')
     drain()
-    menu((lights(2, 1, 1), 6))
+    menu((lights(2, 1, 1), 'A On'))
     press(0x02, {'op': 14, 'tt': 150, 'q': '-'}, 'pad 3: 16 2/3 rpm')
-    menu((lights(2, 1, 0), 2))
+    menu((lights(2, 1, 0), 'OFF'))
     press(0x02, {'op': 6}, 'pad 3 again')
-    menu((lights(2, 1, 1), 6))
+    menu((lights(2, 1, 1), 'On'))
     press(0x01, {'op': 2, 'bh': 0, 'q': '099b0f00'}, 'pad 2 again')
     drain()
-    menu((lights(2, 0, 1), 2))
+    menu((lights(2, 0, 1), 'AOFF'))
     press(0x08, {'op': 2 | SHOW_SPEED, 'tt': 150}, 'pad 5: the speed on the display')
-    menu((lights(2, 0, 1, 0, 1), 6))
+    menu((lights(2, 0, 1, 0, 1), 'On'))
     press(0x08, {'op': 2, 'tt': 150}, 'pad 5 again')
-    menu((lights(2, 0, 1), 2))
+    menu((lights(2, 0, 1), 'OFF'))
     press(0x70, {'op': 2}, 'pads 6 to 8: nothing')
     press(0x02, {'op': 10}, 'pad 3 once more')
     poke('turned', 0x41, note='the dial clockwise by a step')
     call(MENU_TASK, want={'pg': 1, 'tt': 0}, note='0x921E: the text goes at once')
-    menu((lights(2, 0, 0), 1))
+    menu((lights(2, 0, 0), '9-13'))
     press(0x02, {'op': 2}, 'pad 3 again')
     cc(89, 0, {'lk': 0}, 'the lock switched off by MIDI: the option stays')
     report('0bbb5900')
-    menu((lights(2, 0, 1), 6))
+    menu((lights(2, 0, 1), 'On'))
     for i in range(149):  # the text goes after 1.5 s, 150 calls
         poke('e2', 0x40)
-        led({'dg': MENU_TEXTS[6]})
-    menu((lights(2, 0, 1), 1), 'the text has gone')
+        led({'dg': MENU_TEXTS['On']})
+    menu((lights(2, 0, 1), '9-13'), 'the text has gone')
     poke('md', 5, note='the torque dial turned: the display shows the torque')
     poke('to', 200, 2)
     poke('e2', 0x40)
     led()
+    press(0x08, {'op': 2 | SHOW_SPEED, 'md': 0, 'to': 0, 'tt': 150, 'lk': 2, 'q': '0bbb5940'},
+          'pad 5 meanwhile: the display shows the option')
+    drain()
+    press(0x08, {'op': 2, 'q': '-'}, 'pad 5 again')
     poke('md', 0)
-    menu((lights(2, 0, 1), 1))
+    poke('to', 0, 2)
+    menu((lights(2, 0, 1), 'OFF'))
+    poke('turned', 0x41, note='the dial clockwise')
+    call(MENU_TASK, want={'pg': 1, 'tt': 0})
+    menu((lights(2, 0, 1), '9-13'))
     poke('turned', 0x40, note='the dial not turned')
     call(MENU_TASK, want={'pg': 1})
     poke('turned', 0x3F, note='the dial back')
     call(MENU_TASK, want={'pg': 0}, note="0x921E: the firmware's options again")
-    menu(('001f00,001f00,1f0000,1f0000,001f00,001f00,1f0000,1f0000', 0))
+    menu(('001f00,001f00,1f0000,1f0000,001f00,001f00,1f0000,1f0000', '1-8'))
     poke('pads', 0x04, note="pad 4 on the firmware's page", stock=0)
     tick()
     s[-1] = (*s[-1][:2], {'pa': 4, 'lf': 0, 'ev': 0}, "left to the firmware: its option 4", s[-1][4])
@@ -1141,27 +1190,27 @@ def scenarios():
     press(0x04, {'lf': TURNS, 'ev': 1, 'tt': 0}, 'pad 4: a calibration, and START/STOP starts the platter')
     setev(0)
     setmotor(1, 'the platter turns')
-    menu((lights(2, 0, 1), '0000dedf'))
-    for left, digits in ((63, '0000de8f'), (55, '00009e9e'), (40, '00001bdd'), (39, '00008f9f'), (12, '000009c7'), (10, '000009dd'),
-                         (9, '0000dd9f'), (1, '0000dd09')):
+    menu((lights(2, 0, 1), '0000df1b'))
+    for left, digits in ((68, '0000dedf'), (63, '0000de8f'), (55, '00009e9e'), (40, '00001bdd'), (39, '00008f9f'),
+                         (12, '000009c7'), (10, '000009dd'), (9, '0000dd9f'), (1, '0000dd09')):
         poke('left', left, note=f'{left} to go')
         poke('e2', 0x40)
         led({'dg': digits})
         rows()
     press(0x04, {'lf': 0, 'ev': 1}, 'pad 4 again: the calibration ends, and START/STOP stops the platter')
     setev(0)
-    menu((lights(2, 0, 1), 1))
+    menu((lights(2, 0, 1), '9-13'))
     press(0x04, {'lf': TURNS, 'ev': 0}, 'pad 4 while the platter turns: no START/STOP')
-    press(0x01, {'op': 6, 'bh': 1, 'lf': TURNS, 'q': '0bbb5940,099b0f7f'}, 'pad 2 meanwhile')
+    press(0x01, {'op': 6, 'bh': 1, 'lf': TURNS, 'q': '099b0f7f'}, 'pad 2 meanwhile')
     drain()
-    menu((lights(2, 1, 1), '0000dedf'), 'the turns to go rather than the text')
+    menu((lights(2, 1, 1), '0000df1b'), 'the turns to go rather than the text')
     poke('usb', 2, note='LOOP: the menu ends')
     tick()
-    s[-1] = (*s[-1][:2], {'lf': 0, 'ev': 1}, 'and with it the calibration', s[-1][4])
+    s[-1] = (*s[-1][:2], {'lf': 0, 'ev': 1, 'q': '-'}, 'and with it the calibration', s[-1][4])
     setev(0)
     setmotor(0, 'the platter stands')
     tick()
-    s[-1] = (*s[-1][:2], {'lf': 0, 'ev': 0}, 'nothing more', s[-1][4])
+    s[-1] = (*s[-1][:2], {'lf': 0, 'ev': 0, 'q': '-'}, 'nothing more', s[-1][4])
     poke('usb', 6, note='the options menu')
     poke('left', 5, note='a calibration that has stopped the platter for a moment')
     press(0x04, {'lf': 0, 'ev': 0}, 'pad 4 then: the calibration ends, without START/STOP')
@@ -1172,13 +1221,14 @@ def scenarios():
     poke('usb', 6, note='the options menu')
     seten(0x00, 'START/STOP does not drive the motor')
     press(0x04, {'lf': 0, 'ev': 0, 'op': 6, 'tt': 150}, 'pad 4: no calibration')
-    menu((lights(2, 1, 1), 2), 'OFF instead')
+    drain()
+    menu((lights(2, 1, 1), 'OFF'), 'OFF instead')
     seten(0x01)
     poke('options', 6 | MEASURED, note='a calibration is done')
-    menu((lights(2, 1, 1, 1), 2))
+    menu((lights(2, 1, 1, 1), 'OFF'))
     press(0x01, {'op': 2 | MEASURED, 'bh': 0, 'q': '099b0f00'}, 'pad 2 keeps it')
     drain()
-    menu((lights(2, 0, 1, 1), 2))
+    menu((lights(2, 0, 1, 1), 'AOFF'))
     press(0x80, {'op': 3 | MEASURED, 'lk': 3}, 'pad 1 too')
     press(0x80, {'op': MEASURED, 'lk': 0}, 'pad 1 again')
     drain()
@@ -1196,8 +1246,7 @@ def scenarios():
     def shows(text, note=''):  # the display, None as the stock image has it
         poke('e2', 0x40)
         led({'dg': AS_STOCK, 'np': AS_STOCK, 'lp': AS_STOCK} if text is None else
-            {'dg': MENU_TEXTS[7] if text == 'CAL' else bytes([0, 0, *(NUMERALS[int(c)] for c in text)]).hex(),
-             'np': 0}, note)
+            {'dg': MENU_TEXTS.get(text) or bytes([0, 0, *(NUMERALS[int(c)] for c in text)]).hex(), 'np': 0}, note)
 
     reset(options=SHOW_SPEED, note='the speed on the display')
     power_on(stored(SHOW_SPEED), stored(SHOW_SPEED), {'op': SHOW_SPEED})
@@ -1278,21 +1327,159 @@ def scenarios():
             shows(text)
         shows(None, 'the time again, which has not moved')
 
+    # SHIFT + START/STOP, outside the options menu, neither starts nor stops the
+    # platter: the display shows the platter lock, and until START/STOP is up,
+    # the dial changes it. Without that, auto start changes when START/STOP
+    # comes up while the display still shows the lock. In the stock image
+    # START/STOP is not pressed then, nor is the dial turned.
+    def start_stop(down, want, note='', pressed=None):
+        buttons(down, down if pressed is None else pressed, want, 'START/STOP ' + (note or 'up' if not down else note or 'down'),
+                stock=(down, 0))
+
+    def turned(steps, want, note=''):
+        poke('turned', 0x40 + steps, note=f'the dial by {steps}', stock=0x40)
+        call(MENU_TASK, want=dict(want, q='-'), note='0x921E: ' + (note or 'the platter lock'))
+
+    for running, enable in (0, 1), (1, 1), (0, 0), (1, 9):
+        reset(motor=running, enable=enable, note='SHIFT + START/STOP; the platter ' + ('plays' if running else 'stands')
+              + {0: ', the motor is switched off', 1: '', 9: ' in Platter Play'}[enable])
+        poke('p11', P11)
+        connect()
+        report(everything())
+        same = {'mo': running, 'ev': 0, 'q': '-'}
+        poke('p02', 4, note='SHIFT down')
+        start_stop(1, {**same, 'ky': 1, 'op': 0, 'lk': 0, 'bh': 0, 'tt': 150})
+        report('-')
+        shows('LOFF', 'the platter lock')
+        start_stop(1, {**same, 'ky': 1, 'tt': 149}, 'still down', 0)
+        poke('p02', 0, note='SHIFT up')
+        start_stop(1, {**same, 'ky': 1, 'tt': 149}, 'still down', 0)
+        start_stop(0, {**same, 'ky': 0, 'op': MAY_START, 'lk': 0, 'bh': 1, 'tt': 150}, 'up: auto start')
+        report('099b0f7f')
+        shows('A On')
+        start_stop(0, {**same, 'ky': 0, 'op': MAY_START, 'tt': 149}, 'still up')
+        poke('p02', 4, note='SHIFT down')
+        start_stop(1, {**same, 'ky': 1, 'op': MAY_START, 'tt': 150})
+        shows('LOFF')
+        start_stop(0, {**same, 'ky': 0, 'op': 0, 'bh': 0, 'tt': 150})
+        report('099b0f00')
+        shows('AOFF')
+        start_stop(1, {**same, 'ky': 1, 'op': 0})
+        for steps, lock in (1, 1), (1, 2), (1, 3), (1, 0), (-1, 3), (-1, 2), (3, 1), (-2, 3), (6, 1), (63, 0), (-64, 0), (2, 2):
+            turned(steps, {'ky': 2, 'op': lock, 'lk': lock, 'bh': 0, 'tt': 150})
+            report(f'0bbb59{lock * 32:02x}' if lock or steps != -64 else '-')
+            shows(LOCKS[lock])
+            start_stop(1, {**same, 'ky': 2, 'op': lock, 'tt': 149}, 'still down', 0)
+        turned(0, {'ky': 2, 'op': 2, 'tt': 149}, 'nothing')
+        start_stop(0, {**same, 'ky': 0, 'op': 2, 'lk': 2, 'bh': 0, 'tt': 149}, 'up: auto start stays')
+        report('-')
+        start_stop(1, {**same, 'ky': 1, 'op': 2, 'tt': 150})
+        for i in range(150):
+            shows('MEd')
+        poke('e2', 0x40)
+        led({'dg': AS_STOCK, 'np': AS_STOCK}, 'after 1.5 s: what the display shows else')
+        start_stop(0, {**same, 'ky': 0, 'op': 2, 'lk': 2, 'bh': 0, 'tt': 0}, 'up only then: nothing')
+        report('-')
+        start_stop(1, {**same, 'ky': 1})
+        for i in range(150):
+            shows('MEd')
+        turned(-1, {'ky': 2, 'op': 1, 'lk': 1, 'tt': 150}, 'the platter lock, as long as START/STOP is down')
+        report('0bbb5920')
+        start_stop(0, {**same, 'ky': 0, 'op': 1})
+        poke('options', 3 | MAY_START | SHOW_SPEED | MEASURED, note='a firm lock and others as the options')
+        cc(89, 64, {'lk': 2}, 'by MIDI: medium')
+        report('0bbb5940')
+        cc(89, 32, {'lk': 1}, 'soft')
+        report('0bbb5920')
+        start_stop(1, {**same, 'ky': 1, 'op': 3 | MAY_START | SHOW_SPEED | MEASURED, 'lk': 1}, 'down: only shows the lock')
+        report('-')
+        shows('SOFt')
+        turned(1, {'op': 2 | MAY_START | SHOW_SPEED | MEASURED, 'lk': 2, 'bh': 0}, 'from soft to medium, as an option too')
+        report('0bbb5940')
+        start_stop(0, {**same, 'ky': 0, 'bh': 0})
+        start_stop(1, {**same, 'ky': 1})
+        start_stop(0, {**same, 'op': 2 | MAY_START | SHOW_SPEED | MEASURED, 'bh': 1}, 'up: auto start, off by MIDI, is on')
+        report('099b0f7f')
+        for mode, shown in (5, 'the torque'), (6, 'the brake time'):
+            poke('md', mode, note=f'the display shows {shown}')
+            poke('to', 150, 2)
+            start_stop(1, {**same, 'ky': 1, 'md': 0, 'to': 0, 'tt': 150}, 'down: the lock instead')
+            poke('md', 0)
+            poke('to', 0, 2)
+            shows('MEd')
+            turned(0, {'ky': 1}, 'nothing')
+            start_stop(0, {**same, 'ky': 0})
+            drain()
+    # What is no such press, in both images: START/STOP without SHIFT, or before
+    # it; in the menu; and a press by MIDI or a hand on the platter, for which
+    # START/STOP is not down.
+    reset(note='START/STOP, and what does the same')
+    poke('p11', P11)
+    connect()
+    report(everything())
+    none = {'ky': 0, 'op': 0, 'bh': 0, 'lk': 0, 'tt': 0}
+    buttons(1, 1, {**none, 'mo': 1}, 'START/STOP')
+    poke('p02', 4, note='SHIFT then')
+    buttons(1, 0, {**none, 'mo': 1})
+    buttons(0, 0, {**none, 'mo': 1}, 'START/STOP up')
+    buttons(0, 1, {**none, 'mo': 8}, 'a press without START/STOP being down: the platter stops')
+    poke('usb', 6, note='the options menu')
+    buttons(1, 1, {**none, 'mo': 1}, 'SHIFT + START/STOP')
+    buttons(0, 0, {**none, 'mo': 1})
+    poke('usb', 2, note='the menu ends')
+    start_stop(1, {'ky': 1, 'mo': 1})
+    buttons(1, 1, {'ky': 1, 'mo': 8}, 'a press by MIDI meanwhile: the platter stops')
+    buttons(1, 0, {'ky': 1})
+    buttons(1, 0x04, {'ky': 1, 'sp': 0x04}, 'and the 45 button')
+    start_stop(0, {'ky': 0, 'op': MAY_START})
+    drain()
+    # The dial does what it does in the stock image, with SHIFT and without.
+    for enable in 1, 9:
+        seten(enable, 'the dial in Platter Play' if enable & 8 else 'the dial')
+        for shift in 0, 4, 12:
+            poke('p02', shift)
+            for steps in (1, -1, 5, -7):
+                poke('turned', 0x40 + steps)
+                call(MENU_TASK, want={'ky': 0, 'lk': 0}, note='0x921E')
+                drain()
+    poke('p02', 0)
+    poke('ky', 1, note='anything there at power-on')
+    power_on(stored(1), stored(1), {'op': 1, 'ky': 0})
+    # What it changes is not stored, though the firmware stores its settings
+    # outside the menu too, when the deck has been changed.
+    reset(options=1 | SHOW_SPEED, note='stored after SHIFT + START/STOP')
+    connect()
+    report(everything(lock=0x20))
+    poke('p02', 4)
+    start_stop(1, {'ky': 1, 'op': 1 | SHOW_SPEED})
+    turned(2, {'ky': 2, 'op': 3 | SHOW_SPEED, 'ts': 1 | SHOW_SPEED}, 'firm')
+    start_stop(0, {'ky': 0, 'op': 3 | SHOW_SPEED})
+    start_stop(1, {'ky': 1})
+    start_stop(0, {'ky': 0, 'op': 3 | MAY_START | SHOW_SPEED})
+    drain()
+    poke('p10', 1, 2)
+    call(STORE, want={'f0': stored(1 | SHOW_SPEED), 'f1': stored(1 | SHOW_SPEED), 'op': 3 | MAY_START | SHOW_SPEED,
+                      'lk': 3, 'bh': 1}, note='as the options were at power-on')
+    callbl(LOAD_CALL, want={'op': 1 | SHOW_SPEED, 'lk': 1, 'bh': 0}, note='power on')
+
     # The options in the flash memory: stored after the firmware's settings, and
     # loaded at power-on, from the second place when the first has none.
     none = 0xFFFFFFFF
     reset(note='the options in the flash memory')
     connect()
     report(everything())
-    for options in range(128):
-        power_on(stored(options), stored(options), {'op': options, 'lk': options & 3, 'bh': options >> 2 & 1},
-                 f'options {options}')
+    poke('kind0', none, 4, note='erased, as earlier versions leave it, which have stored less')
+    poke('kind1', none, 4)
+    for options in range(256):
+        power_on(stored(options), stored(options),
+                 {'op': options & ~OLD & ~MEASURED, 'lk': options & 3, 'bh': options >> 2 & 1},
+                 f'options {options}, and no calibration after them')
     power_on(none, none, {'op': 0, 'lk': 0, 'bh': 0, 'gu': NOWHERE, 'ho': 0, 'fm': 64, 'ar': 64},
              'none: those of a new turntable')
     power_on(none, stored(6), {'op': 6}, 'in the second place only')
     power_on(stored(3), none, {'op': 3}, 'in the first only')
     power_on(stored(3), stored(6), {'op': 3}, 'the first counts')
-    for wrong in (0, stored(5) ^ 1, stored(5) ^ 0x100, stored(5) ^ 0x10000, stored(128), stored(0x85)):
+    for wrong in (0, stored(5) ^ 1, stored(5) ^ 0x80, stored(5) ^ 0x100, stored(5) ^ 0x8000, stored(5) ^ 0x10000):
         power_on(wrong, stored(6), {'op': 6}, 'not the options')
         power_on(wrong, wrong, {'op': 0})
     power_on(stored(7), stored(7), {'op': 7, 'lk': 3, 'bh': 1})
@@ -1308,12 +1495,16 @@ def scenarios():
     callbl(LOAD_CALL, want={'op': 8, 'lk': 0, 'bh': 0})
     reset(options=2, note='a calibration stored')
     poke('options', 2 | MEASURED, note='it is done:')
-    for i in range(42):
+    poke('usb', 6)
+    tick(note='in the options menu')
+    poke('usb', 2)
+    for i in range(94):
         poke(f'table{i}', i * 0x9E3779B1 + 0x12345678 & 0xFFFFFFFF, 4)
+    poke('table92', KIND | 0xF10E, 4)
     poke('p10', 1, 2)
     call(STORE, want={'f0': stored(2 | MEASURED), 'f1': stored(2 | MEASURED)},
          note='stored twice, with the tables')
-    for i in (0, 39, 40, 41):
+    for i in (0, 24, 25, 49, 74, 89, 90, 92, 93):
         poke(f'table{i}', 0, 4)
     callbl(LOAD_CALL, want={'op': 2 | MEASURED, 'lk': 2}, note='power on: the tables are back')
     poke('table7', 0x55AA55AA, 4)
@@ -1321,7 +1512,70 @@ def scenarios():
     call(STORE, want={'f0': stored(2 | MEASURED)}, note='others')
     poke('table7', 0, 4)
     power_on(0, stored(2 | MEASURED), {'op': 2 | MEASURED}, 'the options and the tables from the second place')
+    for kind in 0xFFFFFFFF, 0xF10E, KIND // 2 | 0xF10E, 2 * KIND | 0xF10E, 257 * KIND:
+        poke('kind1', kind, 4, note='less than that, or something else, as earlier versions have stored it:')
+        power_on(0, stored(2 | MEASURED), {'op': 2}, 'no calibration then')
+        power_on(stored(3 | MEASURED), stored(2 | MEASURED), {'op': 3 | MEASURED}, 'but in the first place')
+    poke('kind0', 0xFFFFFFFF, 4)
+    power_on(stored(3 | OLD), 0, {'op': 3}, "an earlier version's own mark")
+    poke('kind0', KIND, 4, note="this version's")
+    power_on(stored(3 | OLD), 0, {'op': 3})
+    power_on(stored(3 | OLD | MEASURED), 0, {'op': 3 | MEASURED})
     callbl(DEFAULTS_CALL, want={'op': 0}, note='the settings set back: no calibration')
+
+    # The control's memory for the computer: the pads' SysEx message with note 0
+    # and this turntable's deck asks for it. A packet of the reply goes out in each
+    # pass of the main loop that finds the queue empty, and the reports wait.
+    def ask(deck, note='', src=0):
+        sysex(0xF0, 0x7D, 1, deck, 0, 0, 0, 0, 0xF7, note=note, src=src)
+
+    def packet(v):  # one with the 16 bits v
+        return f'04{v >> 14:02x}{v >> 7 & 127:02x}{v & 127:02x}'
+
+    for deck in 0, 1:
+        reset(deck=deck, options=2, note="the control's memory, deck %d" % (deck + 1))
+        poke('kind0', KIND, 4)
+        power_on(stored(2 | MEASURED), stored(2 | MEASURED), {'op': 2 | MEASURED, 'rq': 0}, 'a calibration is stored')
+        poke('p11', P11, note='the firmware reports by MIDI')
+        poke('deck', deck)
+        poke('usb', 2, note='a host has connected')
+        report(everything(lock=0x40, deck=deck))
+        for i in range(94):
+            poke(f'table{i}', i * 0x9E3779B1 + 0x89ABCDEF & 0xFFFFFFFF, 4)
+        poke('angle', 0xFFFE0C7F, 4)
+        poke('record', 0x12345603, 4)
+        poke('last', 0xFFFE8001, 4)
+        poke('beyond', 0x55555555, 4, note='what does not go out')
+        report('-', 'nothing unless asked')
+        for other in {0, 1, 2, 3, 4, 5, 127} - {deck + 1}:
+            ask(other, f'deck {other}')
+            report('-')
+        sysex(0xF0, 0x7D, 1, deck + 1, 1, 0, 0, 0, 0xF7, note='note 1')
+        report('-')
+        sysex(0xF0, 0x7D, 1, deck + 1, 0, 0, 0, 0xF7, note='a byte less')
+        report('-')
+        sysex(0xF0, 0x7D, 2, deck + 1, 0, 0, 0, 0, 0xF7, note='another message')
+        report('-')
+        ask(deck + 1, 'this one', src=deck)
+        cc(91, 32, status=0xBB + deck, note='a setting changes meanwhile')
+        tick('04f07d06', 'the reply begins')
+        tick('-', 'nothing while the queue is not empty')
+        drain()
+        report(packet(0x0C7F), "the platter's angle")
+        report(packet(0xFFFE), 'the next two bytes')
+        ask(deck + 1, 'again')
+        report('04f07d06', 'from the beginning')
+        step('reply', (), {'fr': SENT - 1, 'rq': 0}, 'the rest')
+        report(f'0b{0xBB + deck:02x}5b20', 'then the report')
+        report('-')
+        poke('p11', P11 & ~P11_ONLY, note='no reports')
+        poke('usb', 6, note='the options menu')
+        ask(deck + 1, 'the reply all the same')
+        step('reply', (), {'fr': SENT, 'rq': 0})
+        report('-')
+        ask(deck + 1)
+        report('04f07d06')
+        callbl(LOAD_CALL, want={'rq': 0}, note='power on: nothing is left to send')
 
     # The LEDs: where the firmware lights the 33 LED alone at 16 2/3, the 33 and
     # 45 LEDs blink together, by the 8 kHz timer's counter (bit 7, every 16 ms).
@@ -1483,6 +1737,11 @@ def scenarios():
     poke('sp', 0x18)
     callbl(PERIOD_DIV, 2700000000, 100000, {'fr': 27000}, '33 1/3 again, not 16 2/3')
     callbl(NOTE_DIV, 2700000000, 100000, {'fr': 27000}, 'nor a Platter Play note')
+
+    # The motor's control divides 2^22 by itself; the stock image, with the library's division.
+    reset(note="the control's division")
+    for t in (*range(1952, 4095, 97), 4095, 4096, 4097, 8191, 8192, 48000, 378000, 1 << 21, 1 << 22, (1 << 25) - 1):
+        step('call', (divide, t, 0, 0, 0), {'fr': over(t)}, f'2^22 / {t}', stock=(UDIV, 1 << 22, t, 0, 0))
 
     # START/STOP with a brake time: the ramps that start (with soft start) and
     # stop the platter, as the button task runs them.
@@ -1984,13 +2243,20 @@ class State:
         self.qw = self.qr = 0
         self.queued = []
         self.own = [0] * 26  # the patch's settings
+        self.ky = 0  # SHIFT + START/STOP is held down: 1, or 2 once the dial has been turned
+        self.ts = 0  # the options to store
+        self.rq = 0  # the packet of the control's memory that is due, 1 to SENT
+        self.angle = 0  # that memory's first four bytes, as far as this test sets them
+        self.p23 = 0
         if options < 128:
             now = [0, 0, 0xFF, 0, (options & 3) << 5, 0, 64, 127 * (options >> 2 & 1)]
             self.own[:FROM + 1] = [options, *now, *NOTHING_TOLD, 128, 0, 0, 64]
+            self.ts = options
         self.f0, self.f1, self.k0, self.k1 = flash
-        self.tables = bytearray(168)  # what a calibration has measured
+        self.tables = bytearray(KEPT - 4)  # what a calibration has measured
         self.dg, self.np, self.lp, self.pads, self.turned, self.pause = '00000000', 0, 0, 0, 0, 0
         self.hd = self.pn = self.s0 = self.s1 = self.lb = self.finding = self.time = 0
+        self.record = self.last = self.beyond = 0
         self.ap = self.pd = self.rp = self.rc = self.fr = self.sm = self.sc = 0
         self.m4 = self.m6 = self.dv = 0
         self.pb = self.pr = self.pe = self.p10 = self.ppn = self.count = 0
@@ -2010,8 +2276,9 @@ class State:
                 'c0': self.c0, 'c1': self.c1, 'tq': self.tq, 'b7': self.b7, 'br': self.br, 'rt': self.rt,
                 'e2': self.e2, 'aa': self.aa, 'ab': self.ab, 'md': self.md, 'to': self.to, 'ic': self.ic,
                 'qw': self.qw, 'qr': self.qr, 'q': ','.join(self.queued) or '-', 'sp': self.sp, 'hd': self.hd,
-                'pn': self.pn, 's0': self.s0, 's1': self.s1, 'ow': bytes(self.own).hex(), 'dg': self.dg, 'np': self.np,
-                'lp': self.lp, 'pa': self.pads, 'f0': self.f0, 'f1': self.f1,
+                'pn': self.pn, 's0': self.s0, 's1': self.s1, 'ow': bytes(self.own).hex(), 'ky': self.ky, 'ts': self.ts,
+                'rq': self.rq, 'dg': self.dg, 'np': self.np,
+                'lp': self.lp, 'pa': self.pads, 'tu': self.turned, 'f0': self.f0, 'f1': self.f1,
                 'kt': fnv(bytes(self.tables)), 'k0': fnv(self.k0), 'k1': fnv(self.k1),
                 'lb': self.lb, 'tg': self.target, 'ap': self.ap, 'pd': self.pd, 'rp': self.rp, 'rc': self.rc,
                 'm4': self.m4, 'm6': self.m6, 'dv': self.dv, 'fr': self.fr, 'sm': self.sm, 'sc': self.sc,
@@ -2137,11 +2404,13 @@ def take_color_note(st, header, status, note, velocity):  # 0x8AB4
         st.colors[160 * (status - 0x95) + place(note)] = velocity
 
 
-def take_color_sysex(st, data):  # the patch, at a message's last packet of three bytes, before the firmware takes it
+def take_own_sysex(st, data):  # the patch, at a message's last packet of three bytes, before the firmware takes it
     if st.sxn != 6 or st.sx[:3] != bytes((0xF0, 0x7D, 1)) or data[2] != 0xF7:
         return
     deck, note, red = st.sx[3:6]
     green, blue = data[:2]
+    if note == 0 and deck == st.deck + 1:  # not a color: the control's memory is asked for
+        st.rq = 1
     if 1 <= deck <= 4 and place(note) is not None and max(red, green, blue) < 0x80:
         for at, level in zip(color_bytes(deck - 1, place(note)), (0x80 | red, green, blue)):
             st.colors[at] = level
@@ -2215,7 +2484,7 @@ def driver_packet(st, p):  # 0x8EEE: the USB driver's packets, for what the patc
 # stock image's trace shows it: the model's attribute for each field.
 ADOPTED = (('ev', 'event'), ('mo', 'motor'), ('en', 'enable'), ('c0', 'c0'), ('c1', 'c1'), ('tq', 'tq'),
            ('b7', 'b7'), ('br', 'br'), ('rt', 'rt'), ('e2', 'e2'), ('aa', 'aa'), ('ab', 'ab'), ('md', 'md'),
-           ('to', 'to'), ('ic', 'ic'))
+           ('to', 'to'), ('ic', 'ic'), ('tu', 'turned'))
 # Set by the firmware alone, and by the patch only where the stock image's
 # table has the press that sets them the same: taken at every step.
 ALWAYS_ADOPTED = (('sp', 'sp'), ('pn', 'pn'), ('tg', 'target'))
@@ -2322,6 +2591,38 @@ def strobe(st, patched):  # 0xB890: the strobe's timer
         st.sm, st.sc = mod, c0v
 
 
+def show(st, text, time=150):  # a text on the display, or a speed, in place of a dial's value too
+    st.own[TEXT_SHOWN], st.own[TEXT_TIME] = TEXTS.index(text) if text in TEXTS else text, time
+    if st.md in (5, 6):
+        st.md = st.to = 0
+
+
+def next_lock(st, steps):  # the platter lock from what it is now, as an option, and on the display
+    lock = (st.own[NOW + LOCK] >> 5) + steps & 3
+    if steps:
+        st.own[OPTIONS] = st.own[OPTIONS] & ~3 | lock
+    st.own[NOW + LOCK] = lock << 5
+    show(st, LOCKS[lock])
+
+
+def next_start(st):  # auto start likewise, the other way
+    on = st.own[NOW + BY_HAND] == 0
+    st.own[OPTIONS] = st.own[OPTIONS] & ~MAY_START | MAY_START * on
+    st.own[NOW + BY_HAND] = 127 * on
+    show(st, STARTS[on])
+
+
+def shortcut(st, event):  # whether START/STOP has been pressed with SHIFT, or let go of in time without the dial
+    if not st.hd & 1:
+        was, st.ky = st.ky, 0
+        return was == 1 and st.own[TEXT_TIME] > 0
+    if st.ky or not (event | st.event) & 1 or st.usb & 4 or not st.p02 & 4:
+        return False
+    st.ky = 1
+    st.event &= ~1
+    return True
+
+
 def button_task(st, event):  # the button task's calls that the patch takes over
     if not st.enable & 1 or st.md == 3:
         return
@@ -2341,16 +2642,21 @@ def button_task(st, event):  # the button task's calls that the patch takes over
 
 def apply(st, options):  # the patch's options, changed or loaded
     st.own[OPTIONS], st.own[NOW + LOCK], st.own[NOW + BY_HAND] = options, (options & 3) << 5, 127 * (options >> 2 & 1)
+    st.ts = options
     if options & NO_16 and speed_index(st) == 0:
         sys.exit('no model for 16 2/3 rpm switched off while it is selected')
 
 
 def load_options(st):
-    options = next((f & 127 for f in (st.f0, st.f1) if f == stored(f & 127)), 0)
-    st.tables[:] = st.k0 if st.f0 == stored(st.f0 & 127) else st.k1
+    options = next((f & 255 for f in (st.f0, st.f1) if f == stored(f & 255)), 0) & ~OLD
+    st.tables[:] = st.k0 if st.f0 == stored(st.f0 & 255) else st.k1
+    if st.tables[370:372] != struct.pack('<H', KIND >> 16):  # an earlier version's
+        options &= ~MEASURED
+    st.rq = 0
     speed_state(st)
     st.own[NOW + ALL], st.own[NOW + ARC] = 0xFF, 64
     st.own[TOLD:LEFT + 1] = [*NOTHING_TOLD, 128, 0, 0, 64, 0, 0, st.own[TEXT_SHOWN], 0, 0]
+    st.ky = 0
     apply(st, options)
 
 
@@ -2362,30 +2668,28 @@ def calibrate(st, turns):
 
 def menu_pads(st):  # the pads of the options menu's second page
     own, pads = st.own, st.pads
-    if not st.usb & 4 and own[LEFT]:
-        calibrate(st, 0)
-    if not pads or not own[PAGE] or not st.usb & 4:
+    if not pads or not own[PAGE]:
         return
     st.pads = 0
-    options, text = own[OPTIONS], 2
+    options, on = own[OPTIONS], False
     if pads & 0x80:
-        options = options & ~3 | options + 1 & 3
-        text += options & 3
+        next_lock(st, 1)
+        return
     elif pads & 1:
-        options ^= MAY_START
-        text = 6 if options & MAY_START else 2
+        next_start(st)
+        return
     elif pads & 2:
         options ^= NO_16
-        text = 2 if options & NO_16 else 6
+        on = not options & NO_16
     elif pads & 8:
         options ^= SHOW_SPEED
-        text = 6 if options & SHOW_SPEED else 2
+        on = options & SHOW_SPEED
     elif not pads & 4:
         return
     elif st.enable & 1:  # or the motor is switched off
         calibrate(st, 0 if own[LEFT] else TURNS)
         return
-    own[TEXT_SHOWN], own[TEXT_TIME] = text, 150
+    show(st, 'On' if on else 'OFF')
     if options != own[OPTIONS]:
         apply(st, options)
 
@@ -2405,12 +2709,12 @@ def menu_digits(st):  # what the display shows instead of the pitch; False for n
     elif st.usb & 4:
         text = own[PAGE]
     elif st.motor & 1 and 0 < st.finding < 128:
-        text = 7
+        text = TEXTS.index('CAL')
     else:
         return False
     st.lp = ~st.time & 0xFFFFFFFF  # the track's time last shown: another one
-    number = own[LEFT] or (text if text > 7 else 0)
-    st.dg = bytes([0, 0, *(NUMERALS[n] for n in divmod(number, 10))]).hex() if number else MENU_TEXTS[text]
+    number = own[LEFT] or (text if text >= len(TEXTS) else 0)
+    st.dg = bytes([0, 0, *(NUMERALS[n] for n in divmod(number, 10))]).hex() if number else MENU_TEXTS[TEXTS[text]]
     st.np &= ~1
     return True
 
@@ -2427,8 +2731,8 @@ def led_update(st, t):  # the LED update, after the firmware's
         st.lb = t['lb'] & 0x3F | (0xC0 if st.s1 & 0x10 else 0)
 
 
-def queue(st, header, number, value):
-    st.queued.append(f'{header:02x}{(header << 4) + 0x0B + st.deck & 0xFF:02x}{number:02x}{value:02x}')
+def queue(st, header, number, value, channel=11):  # on channel 12 for deck 1
+    st.queued.append(f'{header:02x}{(header << 4) + channel + st.deck & 0xFF:02x}{number:02x}{value:02x}')
     st.qw = (st.qw + 1) % 100
 
 
@@ -2508,17 +2812,24 @@ def patched_tick(st):
     own, was = st.own, st.s0 >> 2 & 3
     speed_state(st)
     if st.s0 >> 2 & 3 != was and own[OPTIONS] & SHOW_SPEED:
-        own[TEXT_SHOWN], own[TEXT_TIME] = SPEEDS[st.s0 >> 2 & 3], 200
-    menu_pads(st)
+        show(st, SPEEDS[st.s0 >> 2 & 3], 200)
+    if st.usb & 4:
+        menu_pads(st)
+        st.ts = own[OPTIONS]  # the turntable stores what the menu has set, not what the shortcut changes
+    elif own[LEFT]:
+        calibrate(st, 0)
     connected = st.usb & 2
     if connected < own[CONNECTED]:  # the host has gone
         hold(st, 0)
         own[FROM] = 64
     own[CONNECTED] = connected
+    if st.qw != st.qr:
+        return
+    if st.rq:  # the control's memory first
+        packets(st, 1)
+        return
     if not connected or not st.p11 & 1:
         own[TOLD:TOLD + 8] = NOTHING_TOLD
-        return
-    if st.qw != st.qr:
         return
     own[NOW], own[NOW + 1], own[NOW + RPM] = st.c0, scale(st.pos[BRAKE], 127), speed_index(st) << 5
     if own[GUIDE] == 128:
@@ -2529,13 +2840,23 @@ def patched_tick(st):
             queue(st, *((ON, 15) if i == BY_HAND else (CC, 85 + i)), value)
 
 
+def packets(st, n):  # the next ones of the control's memory
+    for _ in range(n):
+        if st.rq > 3 and n == 1:
+            sys.exit("no model for the control's memory after its first four bytes")
+        v = st.angle >> 16 * (st.rq - 2) & 0xFFFF if 1 < st.rq < 4 else 0
+        st.queued.append('04f07d06' if st.rq == 1 else f'04{v >> 14:02x}{v >> 7 & 127:02x}{v & 127:02x}')
+        st.qw = (st.qw + 1) % 100
+        st.rq = 0 if st.rq == SENT else st.rq + 1
+
+
 def dispatcher(st, src, p, send, patched):  # 0x8EA0, a packet from the computer (source 0) or from TT LINK
     send(st, src, p)
     if p[0] == DRIVER:
         driver_packet(st, p)
     elif p[0] in SYSEX:
         if patched and p[0] == 7:
-            take_color_sysex(st, p[1:])
+            take_own_sysex(st, p[1:])
         take_sysex(st, p[0], p[1:])
     else:
         take_color_note(st, *p)
@@ -2620,6 +2941,12 @@ def expected(steps, image, stock, own, drive, flash):
         elif op == 'tick':
             calls += 1
             tick(st)
+        elif op == 'reply':
+            if patched:
+                st.fr = SENT + 1 - st.rq
+                calls += st.fr
+                packets(st, st.fr)
+            st.queued, st.qr = [], st.qw
         elif op == 'drain':
             st.qr = st.qw
         elif op == 'resync':
@@ -2627,6 +2954,9 @@ def expected(steps, image, stock, own, drive, flash):
         elif op == 'poke':
             if POKES[a[0]] in ('options', 'guide', 'left'):
                 st.own[{'options': OPTIONS, 'guide': GUIDE, 'left': LEFT}[POKES[a[0]]]] = a[1]
+            elif POKES[a[0]].startswith('kind'):
+                k = 'k' + POKES[a[0]][4:]
+                setattr(st, k, getattr(st, k)[:-8] + struct.pack('<I', a[1]) + getattr(st, k)[-4:])
             elif POKES[a[0]].startswith('table'):
                 i = 4 * int(POKES[a[0]][5:])
                 st.tables[i:i + 4] = a[1].to_bytes(4, 'little')
@@ -2634,11 +2964,13 @@ def expected(steps, image, stock, own, drive, flash):
                 setattr(st, POKES[a[0]], a[1])
         elif op == 'buttons':
             st.hd = a[0]
-            was = st.motor
+            was, own_press = st.motor, patched and shortcut(st, a[1])
             strobe(st, patched)
             if patched:
-                button_task(st, a[1])
+                button_task(st, a[1] & ~1 if own_press else a[1])
             adopt(st, t, ADOPTED, stock[i - 1])
+            if own_press:  # START/STOP has not been pressed in the stock image
+                next_lock(st, 0) if st.hd & 1 else next_start(st)
             pressed(st, t, was, patched)
         elif op in ('call', 'callbl'):
             fn = a[0] if op == 'call' else a[0] | 0x10000  # call sites apart from functions
@@ -2650,7 +2982,7 @@ def expected(steps, image, stock, own, drive, flash):
                 if fn == START_STOP_RAMP | 0x10000 and patched:
                     st.s0 = st.s0 & ~2 | half_now(st) << 1
                 st.fr = own[i]['fr']
-            timeout = st.to
+            timeout, turned = st.to, st.turned
             adopt(st, t, ADOPTED, stock[i - 1])
             adopt(st, t, ALWAYS_ADOPTED)
             if fn == REPORTS:
@@ -2665,7 +2997,9 @@ def expected(steps, image, stock, own, drive, flash):
                 if patched and not st.md and menu_digits(st):
                     st.to = timeout  # which the firmware's display of the track's time would end
                 else:
-                    st.dg, st.np, st.lp = t['dg'], t['np'], t['lp']
+                    st.dg, st.np = t['dg'], t['np']
+                    if not patched or st.enable & 9 == 1:  # else neither the pitch nor the time is shown
+                        st.lp = t['lp']
                 if patched:
                     led_update(st, t)
                 else:
@@ -2674,20 +3008,22 @@ def expected(steps, image, stock, own, drive, flash):
                 st.levels = (menu_levels(st.own[OPTIONS]) if patched and st.own[PAGE]
                              else [*bytes.fromhex(t['lv'].replace(',', ''))])
             if fn == MENU_TASK:
-                if patched and st.turned != 0x40:
-                    st.own[PAGE], st.own[TEXT_TIME] = int(st.turned > 0x40), 0
-                st.turned = 0x40
+                if patched and turned != 0x40 and st.usb & 4:
+                    st.own[PAGE], st.own[TEXT_TIME] = int(turned > 0x40), 0
+                elif patched and turned != 0x40 and st.ky:  # in the stock image the dial has not been turned
+                    st.ky = 2
+                    next_lock(st, turned - 0x40)
             if fn == LOAD_CALL | 0x10000:
                 st.p11, st.own[:] = 0x33, st.own
                 if patched:
                     load_options(st)
             if fn == DEFAULTS_CALL | 0x10000 and patched:
-                st.tables[160:] = UNMEASURED
+                st.tables[360:372] = UNMEASURED
                 apply(st, 0)
             if fn == STORE and st.p10 & 1:
-                st.f0 = st.f1 = stored(st.own[OPTIONS]) if patched else 0xFFFFFFFF
+                st.f0 = st.f1 = stored(st.ts) if patched else 0xFFFFFFFF
                 st.own[TEXT_TIME] = 0
-                st.k0 = st.k1 = bytes(st.tables) if patched else b'\xFF' * 168
+                st.k0 = st.k1 = bytes(st.tables) if patched else b'\xFF' * (KEPT - 4)
         elif op == 'strobe':
             st.sm, st.sc = a
             strobe(st, patched)
@@ -2737,6 +3073,32 @@ def table(steps, image):
     return struct.pack(f'<{len(words)}I', *words)
 
 
+def reader_errors():  # what tools/read_calibration.py does not understand in a message as the patched image sends it
+    reader = runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools', 'read_calibration.py'))
+    memory = bytearray(2 * (SENT - 2))
+    own, measured, record = (ADDRESS[name] - ADDRESS['angle'] for name in ('options', 'table90', 'record'))
+    memory[own + OPTIONS] = 3 | MAY_START | MEASURED
+    memory[own + NOW + LOCK], memory[own + NOW + BY_HAND] = 64, 0  # MIDI has changed both
+    memory[own + TOLD], memory[own + TOLD + 1], memory[own + TOLD + RPM] = 100, 5, 64  # by Control Change 85, 86 and 88
+    memory[measured:measured + 12] = UNMEASURED
+    # The list, from its oldest entry on: a stop at 90 degrees, and an edge forwards 0.25 s after it.
+    entries = 800 << 2 | 3 << 19 | 159 << 21 | 2, 3000000 << 2 | 1
+    struct.pack_into('<I256I', memory, record, 0, *[0] * 254, *entries)
+    numbers = struct.unpack(f'<{SENT - 2}H', memory)
+    message = bytes.fromhex('f07d06') + b''.join(bytes((n >> 14, n >> 7 & 127, n & 127)) for n in numbers) + b'\xf7'
+    errors = [] if reader['unpack'](message) == memory else ['it does not take the message']
+    if any(reader['unpack'](message[:2] + bytes([n]) + message[3:]) for n in range(6)):
+        errors.append('it takes an older message')
+    words = ' '.join('\n'.join(reader['describe'](bytes(memory))).split())
+    for wanted in ('ok Calibrated.', 'Platter lock: medium. Auto start: off (in the menu: platter lock firm, auto start on). 16 2/3 rpm: on.',
+                   'Torque: 100 of 127. Brake time: 5 of 127. Speed: 45 rpm.', '(256 with a 12-inch record): 256 Friction',
+                   'greatest force is 8900): 64', '(6 without a calibration): 6.0', 'without a calibration): +24 and +26, -24 and -50',
+                   '90.00 0.217 0.11 0.00 0.11 0.11 0.250:+0.11'):
+        if wanted not in words:
+            errors.append(f'its words do not have: {wanted}')
+    return errors
+
+
 def main():
     if len(sys.argv) != 6:
         sys.exit(__doc__)
@@ -2745,7 +3107,11 @@ def main():
         if not os.path.isfile(path):
             sys.exit(f'{path} is missing: build the project before running the test')
     os.makedirs(work, exist_ok=True)
-    steps = scenarios()
+    image = open(patched_bin, 'rb').read()[HEAD:HEAD + IMAGE_SIZE]
+    divide = image.find(OVER)
+    if divide < 0:
+        sys.exit(f'{patched_bin} does not have `over` of src/motor.s')
+    steps = scenarios(divide | 1)
 
     harness = open(harness_bin, 'rb').read()
     if not 64 <= len(harness) <= SCENARIOS - HARNESS:
@@ -2760,7 +3126,7 @@ def main():
         if image[ADC_TASK:ADC_TASK + 2] != ADC_TASK_STOCK:
             sys.exit(f'{path} has no ADC task at 0x{ADC_TASK:x}')
         flash = (*struct.unpack_from('<I', image, 0x1F8E4), *struct.unpack_from('<I', image, 0x1FCE4),
-                 bytes(image[0x1F8E8:0x1F990]), bytes(image[0x1FCE8:0x1FD90]))
+                 bytes(image[0x1F8E8:0x1F8E4 + KEPT]), bytes(image[0x1FCE8:0x1FCE4 + KEPT]))
         for a in range(0, SETTINGS, 4):
             word, = struct.unpack_from('<I', image, a)
             if LOWER <= word < LOWER + 0x1000:
@@ -2824,6 +3190,9 @@ def main():
             if bad:
                 failures += 1
                 print(f'FAIL {name} step {i} {op} {[hex(x) for x in a]} {note}: ' + '; '.join(bad))
+    for error in reader_errors():
+        failures += 1
+        print('FAIL tools/read_calibration.py:', error)
     sends = sum((args[1] + 2) // 3 if op == 'sysex' else op in ('send', 'sendfw', 'sendbt', 'sendfader')
                 for op, args, *_ in steps)
     forwarded = len({t['ri'] for t in traces['stock']})

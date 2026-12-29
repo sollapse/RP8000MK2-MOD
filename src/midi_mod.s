@@ -2,11 +2,11 @@
 @ Cortex-M0+, flash at 0): START/STOP by note 1; the pitch fader's range by
 @ notes 8 to 10; the speed by Control Change; the pitch by pitch bend; a fourth
 @ speed, 16 2/3 rpm, by MIDI and by the speed buttons, which Platter Play keeps;
-@ and the pads' colors in red, green and blue by a SysEx message. The settings
-@ that Control Change 85 to 91 and notes 15 and 16 make, their reports, and the
-@ options that the turntable stores are in settings.c and settings.s; the motor's
-@ control, for the platter lock, auto start, note 16 and Control Change 90, is in
-@ motor.c and motor.s.
+@ the pads' colors in red, green and blue by a SysEx message; and the request
+@ for the control's memory, another one. The settings that Control Change 85 to
+@ 91 and notes 15 and 16 make, their reports, and the options that the turntable
+@ stores are in settings.c and settings.s; the motor's control, for the platter
+@ lock, auto start, note 16 and Control Change 90, is in motor.c and motor.s.
 @
 @ Every message but the pads' SysEx message, which names its deck, is on the
 @ deck's external control channel: the channel the Platter Play manual gives an
@@ -79,7 +79,9 @@
 @ The pads' colors, the SysEx message F0 7D 01 dd nn rr gg bb F7:
 @   dd the deck, 1-4; nn the pad's note, 20 to 35, 40 to 43 or 93 to 124;
 @   rr, gg and bb red, green and blue, 0-127.
-@ A message with another deck or note, or a data byte above 127, does nothing.
+@ A message with another deck or note, or a data byte above 127, does nothing;
+@ but note 0, F0 7D 01 dd 00 00 00 00 F7, asks the turntable whose deck is dd for
+@ the memory of the settings and the motor's control, which settings.c sends.
 @ 7D is the manufacturer ID for non-commercial use, and 01 says which message.
 @ It comes in three packets: 04 F0 7D 01, 04 dd nn rr and 07 gg bb F7. The
 @ firmware collects a SysEx message at SYSEX, which holds its first six bytes
@@ -264,6 +266,7 @@
                                         @ its + half, filtered readings (0-1023); +0x25 brake time in tenths
         .equ    PITCH_BEND, ADC + 0x2A  @ bit 15 a MIDI pitch bend is in effect, bits 0-13 its value (16 bits the
                                         @ firmware never uses)
+        .equ    OWN, 0x1FFFF400         @ struct own in settings.c: +28, 16 bits, 1 to send the control's memory
         .equ    COUNTDOWN, 0x20000BA0   @ 16 bits, from power-on, 1.5 s: while nonzero, the ADC task calls the
                                         @ handlers for every reading
         .equ    SPEED, 0x20000B91       @ the patch's speed state (padding the firmware never uses)
@@ -463,7 +466,7 @@ pad_sysex:                              @ the packet: green, blue, F7
         bls     2f                      @ 93-124: 32-63
         adds    r0, #53
         cmp     r0, #3
-        bhi     done
+        bhi     request
         cmp     r0, #2
         blo     1f                      @ 40, 41: 24, 25
         adds    r0, #4                  @ 42, 43: 30, 31
@@ -489,6 +492,18 @@ pad_sysex:                              @ the packet: green, blue, F7
         adds    r0, #64
         strb    r2, [r3, r0]            @ green
 4:      pop     {r4, r5, pc}
+
+request:
+        adds    r0, #40
+        bne     done                    @ not note 0
+        movs    r1, #0x54
+        ldrb    r1, [r4, r1]            @ this turntable's deck
+        cmp     r1, r3
+        bne     done
+        ldr     r3, =OWN
+        movs    r0, #1
+        strh    r0, [r3, #28]           @ report_task sends it
+        bx      lr
 
 pitch_bend:
         ldrb    r0, [r4, #8]            @ the value's high 7 bits
@@ -652,6 +667,18 @@ keep_ramp_half:
         .ltorg
         .size   keep_ramp_half, . - keep_ramp_half
 
+@ strobe_33 for a note of Platter Play, which plays an octave lower at 16 2/3,
+@ with the MOD for it in r3 instead. Keeps r4-r7; the caller sets r2.
+        .global strobe_note
+        .type   strobe_note, %function
+        .thumb_func
+strobe_note:
+        push    {r3, lr}
+        bl      strobe_33
+        mov     r3, r2
+        pop     {r2, pc}
+        .size   strobe_note, . - strobe_note
+
         .section .spare.f9a0, "ax", %progbits
 
 @ Selects the speed r0, 0 16 2/3, 1 33 1/3, 2 45, 3 78, unless the button task
@@ -751,7 +778,7 @@ speed_set:
         .ltorg
         .size   pitch_range, . - pitch_range
 
-        .section .spare.f80c, "ax", %progbits
+        .section .patch, "ax", %progbits
 
 @ The division for the target period in 0xB44C, and for a Platter Play note's
 @ period in 0x5C64: r0 / r1, to the nearest, where the firmware always rounds
@@ -771,6 +798,8 @@ period_div:
         mov     r0, r4
         pop     {r4, pc}
         .size   period_div, . - period_div
+
+        .section .spare.f7f4, "ax", %progbits
 
 @ 0xB44C's target speed in units of 1/100000 of the speed, r4, which every path
 @ has worked out there: the pitch fader's, or 100000 with the quartz lock. With
@@ -960,18 +989,6 @@ strobe_33:
 
         .section .patch, "ax", %progbits
 
-@ The same for a note of Platter Play, which plays an octave lower at 16 2/3,
-@ with the MOD for it in r3 instead. Keeps r4-r7; the caller sets r2.
-        .global strobe_note
-        .type   strobe_note, %function
-        .thumb_func
-strobe_note:
-        push    {r3, lr}
-        bl      strobe_33
-        mov     r3, r2
-        pop     {r2, pc}
-        .size   strobe_note, . - strobe_note
-
 @ At 45, r1 and r2 as at 33 1/3, with C0V 2222: 22223 counts for two ninths of
 @ the time and 22222 for the rest, which makes 22222.2 on average. The timer
 @ takes a new MOD at the end of a flash's period.
@@ -990,8 +1007,6 @@ strobe_45:
         .p2align 2, 0
         .ltorg
         .size   strobe_45, . - strobe_45
-
-        .section .spare.f0a8, "ax", %progbits
 
 @ The main loop's call of the LED update. Before it, the 33 and 45 LEDs are
 @ put back as the firmware set them; after it, they are kept, and at 16 2/3
@@ -1069,8 +1084,6 @@ led_task:
         .p2align 2, 0
         .ltorg
         .size   led_task, . - led_task
-
-        .section .spare.f8b4, "ax", %progbits
 
 @ The refresh of a pad (0x5FD8), where it reads the pad's color, r2 + 2: r7 =
 @ the velocity there and r4 = DISPLAY, the two instructions the bl replaced; r1
@@ -1151,7 +1164,7 @@ blue_place:
         .ltorg
         .size   blue_place, . - blue_place
 
-        .section .spare.d784, "ax", %progbits
+        .section .spare.43e8, "ax", %progbits
 
 @ A level of a dim color in the refresh of a pad, which sets bit 7 with it: r0 /
 @ r1, r0 being 0, 10, 20 or 31 and r1 10, as the bl replaced gave it, but of 127
@@ -1164,6 +1177,8 @@ dim_level:
         lsls    r0, r0, #2
         pop     {r4, pc}
         .size   dim_level, . - dim_level
+
+        .section .spare.dfec, "ax", %progbits
 
 @ The level r0 of an LED on its way to the pads' controller, where 0x55E8 would
 @ limit it to 31, as 0-127. r3 = 0x7F says that it had bit 7, and then r1 is 4 *

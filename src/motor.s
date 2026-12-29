@@ -40,11 +40,11 @@
         .cpu    cortex-m0plus
         .thumb
 
-        .equ    EDGES, 0x1FFFF734       @ in struct motor in motor.c, at 0x110: edge_in, 3 bytes, then edges
+        .equ    EDGES, 0x1FFFF738       @ in struct motor in motor.c, at 0x114: edge_in, 3 bytes, then edges
         .equ    SYSTICK, 0xE000E010     @ +8 the counter, 24 bits, 48 MHz, counting down
         .equ    DISPLAY, 0x20000C1C     @ +0x2B what the first five rows of LEDs show, +0x30 the row that is lit, +0x3E
                                         @ bit 0 what the sixth shows
-        .equ    SHOWN, 0x1FFFF3F0       @ the same for next_row: from `row` on in struct own in settings.c
+        .equ    SHOWN, 0x1FFFF3F4       @ the same for next_row: from `row` on in struct own in settings.c
 
         .section .hook.428c, "a", %progbits
         .word   SHOWN                   @ at 0x428C, in 0x4204 (a row's segments), in place of: .word 0x20000C1C
@@ -178,6 +178,52 @@ publish:
         .p2align 2, 0
         .ltorg
 
+        .section .spare.f7f4, "ax", %progbits
+
+@ r0 = r0, but at most r1 and at least -r1.
+        .global bounded
+        .type   bounded, %function
+        .thumb_func
+bounded:
+        cmp     r0, r1
+        bgt     1f
+        rsbs    r1, r1, #0
+        cmp     r0, r1
+        bge     2f
+1:      movs    r0, r1
+2:      bx      lr
+        .size   bounded, . - bounded
+
+@ r0 = 2^22 / r0, for r0 from 1952 on. The processor cannot divide, and the
+@ library works out a quotient bit by bit, in some 150 cycles. For the control's
+@ gains, which it needs at each of the encoder's edges, this is as good: r0 is
+@ halved, and again until it is below 2048. There 2992 - r0, a line, is within
+@ 8% of the quotient q = 2^21 / r0, and a step after Newton, 2q - r0 q^2 / 2^21,
+@ leaves the square of that error, 0.6% at most. r3 counts the further halvings
+@ from 255 on: a shift goes by the lowest byte.
+        .global over
+        .type   over, %function
+        .thumb_func
+over:
+        movs    r3, #255
+1:      lsrs    r0, r0, #1
+        adds    r3, #1
+        lsrs    r1, r0, #11
+        bne     1b
+        movs    r1, #2992 >> 4
+        lsls    r1, r1, #4
+        subs    r1, r1, r0
+        muls    r0, r1, r0
+        lsrs    r0, r0, #10
+        muls    r0, r1, r0
+        lsrs    r0, r0, #11
+        lsls    r1, r1, #1
+        subs    r0, r1, r0
+        lsrs    r0, r3
+        bx      lr
+        .size   over, . - over
+        .p2align 2, 0
+
         .section .spare.dc24, "ax", %progbits
 
 @ What 0xAE10 does but for its first call, which switches the motor off: it sets
@@ -223,9 +269,18 @@ run_sines:
 hall_angle:
         .hword  0, 200, 67, 133, 333, 267, 0, 0
 
-@ The speeds of a calibration's turns between the stops, by the stops still to
-@ come, mod 4, as the time between two of the encoder's edges in 1/48
-@ microsecond: 33 1/3, 16 2/3, 78 and 45 rpm.
+@ How fast the platter turns in a calibration, by `run` in serve() (motor.c),
+@ 2-17: the time between two of the encoder's edges in 512 clocks of the
+@ processor, 10.7 microseconds. It turns forwards, but in reverse where bit 1 of
+@ `run` is set. Each time within 1%, that is, from the last one back:
+@ - 17 and 16, forwards, and 15, in reverse: 80 rpm, for the encoder's error;
+@ - 14, in reverse, and 13, forwards: 16 2/3 rpm, for the motor's uneven pull,
+@   which ends with the first stop;
+@ - before the other stops: 12 33 1/3 rpm, 11 117 and 10 16 2/3 in reverse, 9
+@   8 1/3 and 8 117, 7 8 1/3 and 6 33 1/3 in reverse, 5 16 2/3 and 4 45, 3
+@   16 2/3 and 2 80 in reverse. So the slowest and the fastest speed come both
+@   ways, and so do stops from below 25 rpm, for after so short a brake the
+@   platter goes on differently.
         .global stop_periods
 stop_periods:
-        .hword  27000, 54000, 11538, 20000
+        .byte   22, 105, 39, 105, 53, 211, 15, 211, 105, 15, 53, 105, 105, 22, 22, 22

@@ -16,6 +16,7 @@
 
         firmware MIDI_OUT, 0x75F6       @ queues r0 = status << 8 | data 1 (the deck, 0-3, is added to the
                                         @ status), r1 = data 2 for USB MIDI
+        firmware QUEUE, 0x80AC          @ queues a USB MIDI packet: r0 its header, r1 to r3 its three bytes
         firmware NOTE_OFF, 0x748C       @ the Note On with velocity 0 for entry r0 of the firmware's table of the
                                         @ notes it has sent and not yet ended (PKT+0x16 + 2 * r0), if it holds one
         firmware LED_UPDATE, 0x48D8     @ the LEDs, when PANEL20+2 bit 6 asks
@@ -28,6 +29,7 @@
         firmware BRAKE_DIAL, 0xB31C     @ the brake time dial's handler
         firmware BRAKE_RAMP, 0xB2E0     @ the brake ramp's step
         firmware ADC_TASK, 0xB650       @ the dials and the fader, by their readings
+        firmware BUTTON_TASK, 0xBEF0    @ what START/STOP, the speed buttons and the others by them do
         firmware SCALE, 0xB1AC          @ r0, a dial's reading, on a scale from 0 to r1
 
         firmware MOTOR_TASK, 0xAE6C     @ the motor's routine, what the bl at 0x61EA called
@@ -43,4 +45,5 @@
         firmware LOAD, 0x6590           @ loads the stored settings
         firmware DEFAULTS, 0x6544       @ those of a new turntable
         firmware PROGRAM, 0x1C74        @ programs the flash memory: r0 where to, r1 from where, r2 how many bytes
-        firmware MENU_COLORS, 0x732C    @ the pads in the options menu
+        firmware PADS_OFF, 0x6FA0       @ the pads' LEDs, all of them off
+        firmware DIAL_END, 0xA052       @ the end of 0x921E, which does what the pads and the dial do

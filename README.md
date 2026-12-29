@@ -1,4 +1,4 @@
-# Additional control for the Reloop RP-8000 MK2
+# Advanced control for the Reloop RP-8000 MK2
 
 A patch for firmware 1.13 of the Reloop RP-8000 MK2 turntable. It lets MIDI
 start and stop the platter, turn it to and fro, playing or stopped, as for
@@ -14,8 +14,12 @@ adds:
 - a second page in the turntable's options menu, for the platter lock, auto
   start, 16⅔ rpm, a calibration of the motor, and showing the speed on the
   display when it changes;
+- a shortcut to the platter lock and auto start: SHIFT + START/STOP, with the
+  scroll dial;
 - a SysEx message that sets a pad's color from its red, green and blue, in 128
-  steps each.
+  steps each;
+- a SysEx message that asks for what the calibration has measured and how the
+  platter has moved in its last stops.
 
 This project is not affiliated with or endorsed by Reloop. Installing modified
 firmware is at your own risk.
@@ -24,8 +28,9 @@ firmware is at your own risk.
 
 Every message is on the deck's channel, the one the Platter Play manual gives
 an external MIDI device: 12 for deck 1, 13 for deck 2, 14 for deck 3 and 15 for
-deck 4. Only Platter Play and the pads' colors, at the end of this section,
-differ. Messages work from the computer's USB port and through TT LINK alike.
+deck 4. Only Platter Play, the pads' colors and the calibration's data, at the
+end of this section, differ. Messages work from the computer's USB port and
+through TT LINK alike.
 
 What the turntable takes:
 
@@ -64,9 +69,11 @@ What it sends:
 | Control Change 90                      | 64: the turntable has let go of the platter by itself                |
 | Control Change 91                      | The arc, 0-127 as above                                              |
 | Pitch bend                             | The pitch                                                            |
+| SysEx message                          | The calibration's data, when it is asked for: see below              |
 
 - The stock firmware already sends notes 1, 3 to 5 and 8 to 10 and the pitch
-  bend. The patch adds note 15, the Control Changes and velocity 63 for 16⅔.
+  bend. The patch adds note 15, the Control Changes, velocity 63 for 16⅔ and
+  the SysEx message.
 - When the speed or the range changes, the turntable sends the old note with
   velocity 0, then the new note. Between 33⅓ and 16⅔ that is note 3 both
   times, with the new velocity.
@@ -173,6 +180,117 @@ For both messages:
 - The colors are not stored: send them again after switching the turntable off
   or disconnecting the computer.
 
+### The calibration's data
+
+A SysEx message asks for what the calibration of the motor (see below) has
+measured and for a list of how the platter has moved in its last stops, those of
+the calibration and any others. It is the pads' message with note 0, these nine
+bytes, in hex:
+
+```
+F0 7D 01 dd 00 00 00 00 F7
+```
+
+- `dd`: the deck, `01` to `04`. Only the turntable set to that deck answers,
+  whatever its options are.
+
+The answer is one SysEx message of 4168 bytes, which takes about 3 seconds:
+`F0 7D 06`, 1388 numbers of 16 bits, and `F7`. Each number is three bytes: its
+bits 14 and 15, its bits 7 to 13, and its bits 0 to 6. The numbers in a row, the
+low byte of each one first, make 2776 bytes. These are the ones with a meaning
+of their own; of a number with more than one byte, the lowest comes first:
+
+| Bytes         | Numbers                | Meaning                                                                                                                                                                                                                                               |
+|---------------|------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| 0-1           | 1 of 16 bits           | The platter's angle now: 0-3199 edges, rising as the platter turns forwards                                                                                                                                                                           |
+| 5             | 1 of 8 bits            | 0 until the control has found the platter's angle after power-on; from then on the angle counts from the same place as in the calibration                                                                                                             |
+| 52-311        | 130 of 16 bits, signed | What the control goes on learning while the platter turns: in the order of bytes 764-1023                                                                                                                                                             |
+| 476           | 1 of 8 bits            | The options: bits 0-1 the platter lock, 0 off, 1 soft, 2 medium, 3 firm; bit 2 auto start; bit 3 16⅔ rpm is off; bit 4 the motor is calibrated; bit 6 option 13                                                                                       |
+| 481, 484      | 1 of 8 bits each       | The platter lock and auto start as they are, which MIDI can have changed: 0, 32, 64 or 96, and 0 or 127, as Control Change 89 and note 15 report them                                                                                                 |
+| 485, 486, 488 | 1 of 8 bits each       | The torque, the brake time and the speed, as last reported with Control Changes 85, 86 and 88; 255 while the firmware's option 1 is off                                                                                                               |
+| 664-763       | 50 of 16 bits, signed  | What the platter's angle adds to bytes 1026-1027, at every 1.8° of a quarter of a turn, in 1/16 of an edge                                                                                                                                            |
+| 764-863       | 50 of 16 bits, signed  | The motor's uneven pull while the platter turns forwards, at every 1.8° of a quarter of a turn, after which it comes round, in 1/256 of a unit of which the motor's greatest force has 8900                                                           |
+| 864-963       | 50 of 16 bits, signed  | The same in reverse                                                                                                                                                                                                                                   |
+| 964-975       | 6 of 16 bits, signed   | How far the encoder's edges are out of place: the cosine and the sine of what repeats once, twice and three times in a turn, in 1/16384 of an edge                                                                                                    |
+| 976-1023      | 48 of 8 bits, signed   | How far each change of the Hall sensors in a turn is from its place, in 1/8 of an edge                                                                                                                                                                |
+| 1024-1025     | 1 of 16 bits           | How much the motor's force moves the platter: 256 with a 12-inch record, more without one                                                                                                                                                             |
+| 1026-1027     | 1 of 16 bits, signed   | How far the field holds the rotor from the place that the Hall sensors and the encoder tell, in 1/16 of an edge                                                                                                                                       |
+| 1028-1029     | 1 of 16 bits, signed   | The friction of the standing platter, in 1/16 of that unit                                                                                                                                                                                            |
+| 1030-1031     | 1 of 16 bits, signed   | How fast the platter still turns when the brake reckons that it stands, in 1/16 of an edge a second; 96 without a calibration                                                                                                                         |
+| 1032, 1033    | 2 of 8 bits, signed    | The force with which the motor pushes the platter after a stop, besides three eighths of the friction, in that unit and + forwards: from playing forwards, and in reverse; 26 and -50 without a calibration                                           |
+| 1034-1035     | 1 of 16 bits           | 2 once a calibration of this version of the patch has measured what the control needs for a stop                                                                                                                                                      |
+| 1036-1037     | 1 of 16 bits, signed   | How much later the Hall sensors change in reverse than forwards: the sum of all 48 changes in a turn, in 1/8 of an edge                                                                                                                               |
+| 1496          | 1 of 8 bits            | The place in the list, 0-255, that is written next. It has the oldest entry                                                                                                                                                                           |
+| 1500-2523     | 256 of 32 bits         | The list of the last stops: see below                                                                                                                                                                                                                 |
+| 2524-2723     | 100 of 16 bits, signed | From the calibration's slow turn after its first stop: how far the platter was from the place of the field that drew it, in 1/16 of an edge, at every 1.8° of a quarter of a turn: 50 on the way forwards, then 50 at the same places on the way back |
+
+The list has an entry for each time the motor has begun to hold the platter, as
+it does with the platter lock and in a calibration, and after it one for each
+edge that has passed up to 8 edges from the place that it keeps. An entry that
+is 0 is empty:
+
+| Bit 1 | The entry                            | Its other bits                                                                                                                                                                                                                                                                                                                    |
+|-------|--------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| 1     | The motor begins to hold the platter | 2-13: the platter's angle, 0-3199. 14-17: in a calibration how many stops were left, 12 in the first one to 1 in the last; otherwise 0. 18: 1 if the platter has turned in reverse. 19-20: the platter lock, 0 off, 1 soft, 2 medium, 3 firm. 21-31: how long the motor braked it before, in 1.365 ms; it comes round after 2.8 s |
+| 0     | An edge has passed                   | 0: 1 forwards, 0 backwards. 2-31: the time since the hold began, in 1/12 µs; it comes round after 89 s                                                                                                                                                                                                                            |
+
+- An edge is a step of the encoder, 0.1125°.
+- Not every such entry is a stop. With the platter lock on, the motor also takes
+  hold of a platter that stands already, as after power-on. Bits 21-31 mean
+  nothing then.
+- Until the control has found the platter's angle after power-on, the angles in
+  the list count from any place.
+- A calibration stops the platter twelve times: with the strength of the soft
+  lock from 16⅔ and 33⅓ rpm forwards and from 117 and 16⅔ rpm in reverse; with
+  that of the medium one from 8⅓ and 117 rpm forwards and from 8⅓ and 33⅓ rpm in
+  reverse; and with that of the firm one from 16⅔ and 45 rpm forwards and from
+  16⅔ and 80 rpm in reverse. When it repeats a firm stop, the list has another
+  entry with the same number. All that takes about 40 of the 256 entries, and
+  about 3 more for each stop that is repeated, so all these stops are still in
+  the list if the turntable is asked soon after.
+- Switching the turntable off clears the list and the slow turn's numbers. What
+  the calibration has measured is stored with the options.
+- Bytes 1024-1027 and 1030-1033 go on changing after the calibration, with the
+  stops and the starts that follow it.
+- Ask while the platter stands: the numbers are read as they are sent, so while
+  it turns, they are not all of the same moment.
+- The answer leaves by the turntable's own USB port, also when it has been asked
+  through TT LINK. Its reports wait until the answer is complete. Should the
+  turntable send something else in between, such as a button's note, ask again.
+
+#### The reader
+
+`tools/read_calibration.py` asks for the data and puts the answer into words. It
+needs Python 3 and nothing else. Another version of the patch may answer in
+another way: use the reader that came with it.
+
+1. Close the programs that use the turntable, such as Serato, connect it by USB
+   and let the platter stand.
+2. On Windows, double-click `tools/read_calibration.cmd`.
+
+It writes two files to `tools/captures`: `.syx`, the answer as the turntable has
+sent it, and `.txt`, the same in words. Drop a `.syx` file on
+`read_calibration.cmd` to see its words again; `read_calibration.py` with the
+file's name does that on any system. The list has room for the last 15 to 40
+stops: read it before you make many more.
+
+The words begin with a check. Each of its lines says `ok`, or `LOOK` where
+something is unusual:
+
+- The friction, the effect of the motor's force, the end of the brake and the
+  push after a stop, with their usual values or limits.
+- The slow turn: whether something has pushed the platter during it. If so,
+  calibrate again.
+- The last calibration in the list, and how many of its firm stops it has
+  repeated.
+- The stops since then, for each strength of the lock and each direction: how
+  far the platter has moved to and fro in the second after them. On average that
+  should be 0.17° at most, one and a half of the encoder's steps. A stop is
+  still if it was one step at most. Do not touch the platter for a few seconds
+  after a stop, or the push counts as a movement.
+- Pushes, without either word: how far the held platter gave way when something
+  pushed it later than a second after a stop.
+
 ## The options menu
 
 The turntable has a menu for its options, Custom Firmware Modes in the Platter
@@ -192,8 +310,9 @@ the display shows `1-8` or `9-13`.
 - A pad is red while its option is off and green while it is on. The platter
   lock has a color for each strength: green for soft, blue for medium and white
   for firm. Pad 4 is green once the motor has been calibrated.
-- For 1.5 s after a press the display shows the setting: `OFF`, `SOFt`, `MEd`,
-  `FIr` or `On`.
+- For 1.5 s after a press the display shows the setting: `LOFF`, `SOFt`, `MEd`
+  or `FIr` for the platter lock, `AOFF` or `A On` for auto start, and `OFF` or
+  `On` for the other options.
 - With option 13 on, the display shows the speed for 2 s whenever it changes, by
   the buttons or by MIDI: `16`, `33`, `45` or `78`.
 - A change applies at once. Press LOOP to store the options and the
@@ -202,15 +321,16 @@ the display shows `1-8` or `9-13`.
 - What is off here stays off: CC 89 does not switch the platter lock on, note
   15 does not switch auto start on, and neither CC 88 nor the speed buttons
   select 16⅔ rpm.
-- The platter lock and auto start are as set here whenever the turntable is
-  switched on. While they are on here, MIDI changes them until the turntable is
-  switched off.
+- The platter lock and auto start are as stored here whenever the turntable is
+  switched on. Until it is switched off, the shortcut below changes them, and
+  while they are on, MIDI does too.
 - The firmware's options apply to MIDI too. With option 5 off, CC 88 does not
   select 78 rpm. With option 1 off, the turntable sends no Control Changes and
   no note 15, but still takes them.
 - Setting the turntable back to its factory settings sets these options back
   too, and the motor has to be calibrated again. The same goes for going back to
-  an older firmware, once that stores its settings.
+  an older version of the patch, and to the firmware without it, once that
+  stores its settings.
 
 ### Calibrating the motor
 
@@ -218,39 +338,94 @@ The motor pulls a little unevenly over a turn, and the encoder that tells the
 platter's speed is a little off center. The patch makes up for both. To stop
 the platter without a swing and to hold it still, it also has to know how
 quickly the motor's force follows, how much friction the standing platter has,
-and where exactly the motor's magnetic field draws it to. These differ from
-turntable to turntable. The calibration measures all this on yours, so that the
-platter runs evenly at every speed and torque, and the platter lock holds it,
-from the first start and stop on:
+where the motor's magnetic field draws it to at each angle, and how hard the
+motor has to push for the platter to stay where the brake has stopped it. These
+differ from turntable to turntable. The calibration measures all this on yours,
+so that the platter runs evenly at every speed and torque, and the platter lock
+holds it, from the first start and stop on:
 
 1. Switch the motor on. Take the record off, but leave the slipmat on the
    platter, and put the tonearm on its rest: the platter is going to turn by
    itself.
-2. Press pad 4, and leave the platter alone. It turns 40 times at 78 rpm and 16
-   times at 16⅔. Then it stops twelve times: from each of the four speeds, with
-   each strength of the platter lock. After each of the first six stops the
-   motor turns the platter slowly by about 5° forwards and 7.5° back. All this
-   takes about 2½ minutes; the display counts the turns and the stops down from
-   68.
-3. When pad 4 is green and the platter has stopped, press LOOP to store the
+2. Press pad 4, and leave the platter alone. It turns 24 times forwards and 16
+   times in reverse at 80 rpm, then 16 times each way at 16⅔. Then it stops
+   twelve times, six times each way, from speeds between the slowest, 8⅓ rpm,
+   and the fastest, 117 rpm: four times with each strength of the platter lock,
+   the soft one first and the firm one last. After the first of these stops the
+   motor turns the platter slowly over a quarter of a turn forwards and back
+   again, which takes about a minute. All this takes about 4¼ minutes; the
+   display counts the turns and the stops down from 84, and stays at 12 during
+   that minute. If something pushes the platter for a moment during the slow
+   turn, the calibration still holds: numbers that do not fit the others do not
+   count.
+3. The four firm stops at the end are also the calibration's own check. When the
+   platter has not stayed within 0.1° of its place, it turns and stops that way
+   once more, and the display goes back up by one. Now and then that is normal.
+   It happens 16 times at most, which takes up to 1½ minutes more.
+4. When pad 4 is green and the platter has stopped, press LOOP to store the
    calibration.
 
-- Once is enough. Calibrate again when the platter has been taken off. A record,
-  or another slipmat, needs no new calibration: how much lies on the platter,
-  the patch measures whenever the platter starts with a torque of 100 or stops
-  with a brake time of 0.0 s.
+- Once is enough. Calibrate again when the platter has been taken off, and after
+  a change to or from an older version of the patch. The calibration of an older
+  version has measured less, or something else, and does not count: pad 4 is red
+  then. A record, or another slipmat, needs no new calibration: how much lies on
+  the platter, the patch measures whenever the platter starts with a torque of
+  100 or stops with a brake time of 0.0 s.
+- Each calibration measures the friction and the stops anew: what the last one
+  has stored does not change the result.
+- The calibration holds for playing forwards and in reverse. The motor does not
+  pull the same way in both, so its unevenness, the friction and the stops are
+  measured each way.
+- It also holds for every torque setting, whichever is selected meanwhile: the
+  setting only limits how hard the motor may push, and the calibration always
+  uses its full force.
+- The patch goes on learning from every stop at a brake time of 0.0 s with the
+  platter lock on, forwards and in reverse, unless a hand or a Control Change
+  moves the platter within a second after it: when the brake has to let go, how
+  hard the motor then has to push for the platter to stay in its place, for each
+  direction separately, and where exactly the magnetic field has to stand for
+  that. LOOP stores that too when it leaves the options menu. Otherwise the
+  turntable goes on from the stored calibration when it is switched on again.
 - Pad 4, START/STOP or LOOP ends the calibration early. If the platter stands
   just then, START/STOP starts it, as usual. Before the first of the twelve
   stops, what the last calibration measured stays.
-- After power-on the patch needs up to 2 s of playing forwards to find the
-  platter's angle again. Until then the platter runs as without a calibration.
-  The display shows `CAL` meanwhile, unless its greeting is still running.
+- After power-on the patch needs up to 2 s of playing to find the platter's
+  angle again. Until then the platter runs as without a calibration. The display
+  shows `CAL` meanwhile, unless its greeting is still running. If the platter
+  played backwards then, the patch finds the angle once more, and more exactly,
+  when it first plays forwards, and the display shows `CAL` again.
 - Without a calibration, the patch finds out the motor's and the encoder's
   unevenness while the platter plays, but only over some turns, and again each
   time the turntable has been switched on.
 - With the motor switched off, so that START/STOP does not drive it, there is no
   calibration: pad 4 then only shows `OFF`. Switching the motor off during a
   calibration ends it early.
+
+## The shortcut
+
+SHIFT + START/STOP changes the platter lock and auto start without the options
+menu:
+
+1. Hold SHIFT and press START/STOP. The platter goes on as before, and the
+   display shows the platter lock for 1.5 s: `LOFF` for off, or `SOFt`, `MEd` or
+   `FIr`. Keep START/STOP down; SHIFT is no longer needed.
+2. Turn the scroll dial to change the platter lock. Each step clockwise goes on
+   from off to soft, medium, firm and off again, each step back the other way.
+3. To switch auto start on or off instead, let go of START/STOP without turning
+   the dial, while the display still shows the platter lock. It then shows
+   `A On` or `AOFF`.
+
+- A change applies at once, and the turntable reports it over MIDI. As in the
+  options menu, CC 89 does not switch the platter lock on once it is off here,
+  nor note 15 auto start.
+- The changes are not stored. When the turntable is switched on again, both are
+  as stored in the options menu.
+- When the display no longer shows the platter lock, letting go of START/STOP
+  changes nothing, but the dial still changes the platter lock.
+- This works in Platter Play and with the motor switched off, too, but not in
+  the options menu. There START/STOP starts and stops the platter, with SHIFT or
+  without.
+- SHIFT and the scroll dial alone do what they do in the stock firmware.
 
 ## Using the controls
 
@@ -286,10 +461,10 @@ Platter lock:
   (medium) or 250 g (firm) turns it all the same; it then stays where the hand
   leaves it.
 - Against a lighter hand, the firmer lock is also the tighter one. In a
-  simulation, a push of 120 g at the rim moves the firmly held platter by half a
-  degree, and the motor then brings it back to within 0.2° of its place. Once
-  the motor has been calibrated, it answers even a push of 6 g at the rim, and
-  before that one of 13 g.
+  simulation, a push of 120 g at the rim moves the firmly held platter by 0.5°
+  and one of 210 g by 1.1°. While the push goes on, the motor brings it back to
+  0.2° and 0.4° from its place. Once the motor has been calibrated, it answers
+  even a push of 6 g at the rim, and before that one of 13 g.
 - It works at every brake time and torque, and goes on without a computer.
 
 Auto start:
@@ -373,8 +548,11 @@ When a request does nothing:
 
 The patch controls the motor itself, in place of the firmware:
 
-- At a brake time of 0.0 s the platter stops as quickly as the motor can stop it.
-  At every other brake time the firmware stops it as before.
+- At a brake time of 0.0 s the platter stops as quickly as the motor can stop
+  it, but the brake ends gently, from about 4 to 5 rpm on, so that the platter
+  does not swing. That takes the least time with the firm platter lock, and a
+  little more with the medium and the soft one. At every other brake time the
+  firmware stops the platter as before.
 - At a torque of 100, the dial's right stop (CC 85 with 127), the platter starts
   as quickly as the motor can start it, and the motor answers a hand on the
   platter, or a change of the speed, sooner and more strongly.
@@ -404,12 +582,22 @@ brake time of 0.0 s, each value the mean of three:
 | 45 rpm  | 0.30 s                 | 0.28 s       | 0.71 s, 39°    | 0.25 s, 35°  |
 | 78 rpm  | 0.53 s                 | 0.49 s       | 0.75 s, 114°   | 0.44 s, 105° |
 
+In these stops the motor gave all the force that it has almost until the
+platter stood, so they cannot get much shorter. Since then the brake ends
+gently: in a simulation of that turntable this adds 0.04 s with the firm or the
+medium platter lock and 0.05 s with the soft one, in which the platter turns by
+0.2 to 0.3° more. With the firm lock and without a record, that turntable now
+stops in 0.13, 0.22, 0.27 and 0.44 s from these four speeds.
+
 After the stop the platter went on to swing by 2 to 4° with the firmware. With
-the platter lock on and the motor calibrated, it creeps on by 0.14° on average
-and swings back by 0.07°; in nine stops out of ten it is less than 0.35° and
-0.2°. This holds for every strength of the lock, forwards and in reverse, in
-simulations of the measured platter and of others with different friction and
-motors.
+the platter lock on and the motor calibrated, it comes to rest where the brake
+lets go, within a step or two of the encoder, which are 0.11° each. A recording
+of 16 stops on that turntable, with the firm lock, from these four speeds
+forwards and in reverse, shows the platter no more than one step away from there
+in 14 of them, and two steps in the other two; a second after the brake it was
+0.06° away on average. In a simulation of five platters with different friction
+it moves over 0.11° on average while it settles, and over less than 0.18° in
+nine stops out of ten, with every strength of the lock.
 
 The platter's wow and flutter at a torque of 100, as the turntable's own encoder
 shows it (weighted, rms, without the encoder's own error and what the record
@@ -432,6 +620,8 @@ turntable that has been calibrated:
 | 45 rpm  | 0.03%    | 0.01% |
 | 78 rpm  | 0.03%    | 0.01% |
 | 117 rpm | 0.03%    | 0.02% |
+
+In reverse the simulation gives the same figures for the patch, at every torque.
 
 ## 16⅔ rpm
 
@@ -462,8 +652,8 @@ turntable that has been calibrated:
 
 - The stock update file `RP8000mk2v113.bin` from Reloop, SHA-256
   `358140aa448d8f6bee4414fd455dd46b3107d282bb073d7455a4aa6ca4dbcd4a`. It is not
-  part of this repository. The build overwrites 202 bytes of its code and 2164
-  bytes of functions that nothing in it uses, and adds 9277 bytes in flash that
+  part of this repository. The build overwrites 206 bytes of its code and 2684
+  bytes of functions that nothing in it uses, and adds 9373 bytes in flash that
   the stock file leaves erased.
 - CMake 3.20 or later (3.21 for the presets), and Ninja or Make.
 - One Arm toolchain, with its C compiler but without a C library:
@@ -471,10 +661,11 @@ turntable that has been calibrated:
     package on Debian and Ubuntu, or the Arm GNU Toolchain;
   - LLVM: `clang`, `ld.lld` and `llvm-objcopy`.
 
-  The C code has been built with LLVM only so far. The patch leaves 115 bytes of
+  The C code has been built with LLVM only so far. The patch leaves 19 bytes of
   the range that the update programs; should a compiler make more code of it
   than fits, the build stops and says so.
 - For the emulator test, which is optional: Python 3 and `qemu-system-arm`.
+- For the reader of the calibration's data, also optional: Python 3, on Windows.
 
 ## Building
 
@@ -522,7 +713,7 @@ Cortex-M0+.
 
 - The stock file's SHA-256.
 - That each hook replaces the code it was written for: the 4 bytes of the
-  firmware's code at each of the forty-two calls, one more call, three
+  firmware's code at each of the forty-three calls, one more call, three
   instructions, an address, three numbers and two words of a table, all listed
   in `cmake/update_file.cmake`.
 - That each part of the patch in the place of an unused function fits there;
@@ -549,24 +740,25 @@ range as the stock file, so to go back, install the stock file the same way.
 
 The patch lies at 0x10B50, in flash that the stock file leaves erased:
 `src/midi_mod.s` has what MIDI does, `src/settings.c` and `src/settings.s` the
-settings, their reports and the options menu, and `src/motor.c` and
-`src/motor.s` the motor's control. `src/firmware.s` names the firmware's
-functions that these call. The firmware reaches the patch through forty-two `bl`
-instructions, each written over 4 bytes of its code, through two entries of one
-of its tables and through an address that one of its functions loads. Two more
-of its instructions get another value, as do three numbers that its function
-for the strobe loads, and one of its functions ends earlier and makes two calls
-less. Some of the patch's functions lie in twenty-seven places of the firmware's
-code: where it has functions that nothing calls or points to, or that only
-something calls which the patch replaces, and in a part of the LED update for
-display modes that nothing sets.
+settings, their reports, the options menu and the shortcut, and `src/motor.c`
+and `src/motor.s` the motor's control. `src/firmware.s` names the firmware's
+functions that these call. The firmware reaches the patch through forty-three
+`bl` instructions, each written over 4 bytes of its code, through two entries of
+one of its tables and through an address that one of its functions loads. Two
+more of its instructions get another value, as do three numbers that its
+function for the strobe loads, and one of its functions ends earlier and makes
+two calls less. Some of the patch's functions lie in thirty-one places of the
+firmware's code: where it has functions that nothing calls or points to, or that
+only something calls which the patch replaces, and in a part of the LED update
+for display modes that nothing sets, and its constants.
 
 The patch keeps its state in RAM that the firmware never uses: four bytes
-between the firmware's variables, 48 bytes from 0x1FFFF400 on for the settings
-and what the rows of LEDs are to show, 308 from 0x1FFFF440 on for what the
-control learns, and 568 from 0x1FFFF580 on for the motor's control, of which the
-first 172 are stored. Part of the pads' colors is in places of the firmware's
-color table that it only clears.
+between the firmware's variables, 408 bytes from 0x1FFFF224 on for what the
+control learns, 52 from 0x1FFFF400 on for the settings and what the rows of LEDs
+are to show, 772 from 0x1FFFF4B8 on for the motor's control, of which the first
+380 are stored, and 1240 from 0x1FFFF7FC on for the list of the last stops and
+what the calibration's slow turn has shown. Part of the pads' colors is in
+places of the firmware's color table that it only clears.
 
 MIDI input:
 
@@ -603,7 +795,8 @@ MIDI input:
   last packet comes. `midi_in` checks them and stores the color. Red takes the
   place where the firmware keeps the velocity of the pad's Note On, and has bit
   7 set, which no velocity has; green and blue go to two places that the
-  firmware only clears.
+  firmware only clears. With note 0, which no pad has, and the turntable's own
+  deck, `midi_in` notes that the calibration's data is asked for.
 
 Pad colors:
 
@@ -639,6 +832,10 @@ Reports:
   firmware's value for it is 0 when the dial last moved while the platter ran.
   CC 87, and the time before a computer connects, clear the values last
   reported; a request that the turntable does not follow clears that setting's.
+- When the calibration's data has been asked for, `report_task` queues the next
+  packet of the answer in each pass that finds the output queue empty. It reads
+  the numbers straight from the RAM, from 0x1FFFF224 on, and compares no
+  settings until the last packet has gone.
 - The hooks at 0x7812 and 0x7840, in the firmware's report of the speed
   (0x761C), send note 3 with velocity 63 at 16⅔, where the firmware sends 127.
   A change between 33⅓ and 16⅔ leaves the speed byte as it was, so the
@@ -650,13 +847,16 @@ The options menu:
 - The firmware keeps its settings twice in the flash memory, at 0x1F800 and
   0x1FC00, which no update programs. The patch keeps its options in the word
   after them, at 0x1F8E4 and 0x1FCE4, once as they are and once inverted, so
-  that erased memory does not count as options, and then the calibration's 168
+  that erased memory does not count as options, and then the calibration's 376
   bytes. The hook at 0x63C6 loads both at power-on, the ones at 0x674E and
   0x676C store them with the firmware's, and the one at 0xBD3A sets the options
-  back when the firmware sets its own back.
-- The hook at 0x9DE0, where the firmware drops what the dial has done in the
-  menu, chooses the page. On the second one, the hook at 0x89B4 sets the pads'
-  colors, and `report_task` takes the pads that have been pressed before the
+  back when the firmware sets its own back. Earlier versions of the patch have
+  stored less, or something else: where two of these bytes, at 0x1FA5A and
+  0x1FE5A, are not 2, the options count, but there is no calibration.
+- The hook at 0x9DDA, where the firmware asks whether the menu is on before it
+  looks at the dial, calls `menu_dial`, which chooses the page. The one at
+  0x89B4 calls the patch's own function for the pads' colors, for both pages. On
+  the second page `report_task` takes the pads that have been pressed before the
   firmware sees them.
 - The hook at 0x4C54, in the LED update, sets the display in place of the pitch
   or the track's time: in the menu, for a new speed, which `report_task`
@@ -665,9 +865,23 @@ The options menu:
   branched there, goes past it.
 - The panel's START/STOP press event starts the calibration, and what ends it
   early sets the same event. Between its stops the motor's control starts and
-  stops the platter itself. While it runs, the control also sets the speed and
-  the platter lock's strength, whatever the speed, the pitch, the torque, the
-  brake time, reverse and the lock are set to.
+  stops the platter itself. While it runs, the control also sets the speed, the
+  direction and the platter lock's strength, whatever the speed, the pitch, the
+  torque, the brake time, reverse and the lock are set to.
+
+The shortcut:
+
+- The hook at 0x61E6, in the main loop, calls `button_task` in place of the
+  firmware's button task (0xBEF0), which `button_task` calls last. When
+  START/STOP goes down with SHIFT, it clears the press before the firmware's
+  task sees it, so the platter goes on as before. When START/STOP comes up
+  again, it changes auto start, unless the dial has been turned or the display
+  shows the platter lock no more.
+- Until then `menu_dial` changes the platter lock with the dial's steps, and the
+  firmware does not see them.
+- The firmware stores its settings not only when the menu ends, but also when
+  the deck has been changed. So the patch keeps the options as the menu has left
+  them in a byte of their own, and stores that.
 
 16⅔ rpm:
 
@@ -735,31 +949,112 @@ The motor's control:
 - From these the control works out the platter's place, its speed and what else
   pulls at it, also between two edges, and asks for the force that corrects
   them. It sets the motor's three phases itself, by the rotor's angle, which
-  follows from the edges and the three Hall sensors.
+  follows from the edges and the three Hall sensors. Like the firmware, it leaves
+  out pulses of only a few counts of the timer, which last 60 ns at most.
+- The firmware does not measure the motor's current: the analog inputs that it
+  reads are the two dials and the pitch fader. So the control works out the
+  current from what it has asked for. In recordings of one turntable's stops the
+  motor's force faded with a time constant of 13 to 15 ms at the end of the
+  brake. The control takes 15 ms up to a fifth of the motor's greatest force,
+  and 17 above it. The brake goes by that, for it has to let go at the right
+  moment. The 2 ms more are on purpose: when it lets go too late, it pushes the
+  platter back, and that shows more than when it lets go a little too early.
+  What remains of the error, the control learns in the turntable that it runs
+  in: how far the platter goes on after a stop tells how fast it still turned
+  when the brake let go, up to 1.1° a second, and the next brake goes on for that
+  much longer. While it holds the platter it counts on 5 ms up to that fifth:
+  with these, a simulated platter comes to rest soonest after a knock, and with
+  15 it often went on trembling over one of the encoder's edges.
+- The processor cannot divide, and the library's division takes some 150 cycles.
+  What the control works out most often, at each of the encoder's edges and in
+  each pass of the main loop, does without it: it multiplies by a reciprocal
+  that it has kept, or works one out with `over` in `src/motor.s`, in some 20
+  cycles and within 0.6%.
 - For the platter lock, the phases also make a magnetic field that stands still
   and draws the rotor to one place, as the earth draws a compass needle. So the
   platter comes to rest there, though the encoder does not see a movement
-  smaller than 0.11°. After a stop that place is 0.11° ahead of the platter, so
-  that it comes to rest forwards instead of swinging back. Once the platter is
-  more than 0.2° off its place, the control pushes it back as well, the harder
-  the firmer the lock is. While a hand is on the platter, and for 0.35 s after
+  smaller than 0.11°. After a stop that place is where the platter is when the
+  brake lets go.
+- That field has 18% of the motor's greatest force, with every strength of the
+  lock. Up to about there the current in each of the motor's phases grows evenly
+  with its drive, and beyond it more than twice as fast: a stronger field would
+  point up to 0.3° beside its place, depending on the rotor's angle, and draw the
+  platter there.
+- The friction that stops the platter is like a spring and would swing it back,
+  so the motor pushes against that.
+- The brake uses all of the motor's force, and from about 4 rpm on (firm,
+  medium) or 5 (soft) one that falls with the speed. With all of it up to the
+  end the platter would still turn by up to 0.25 rpm, on or back, when the brake
+  lets go, for the encoder's last edges tell its speed no better, and it would
+  swing about its place.
+- When the held platter goes back and forth over one of the encoder's edges, it
+  may turn by next to nothing, and the time between tells its speed badly. So
+  unless a hand pulls at the platter, the control halves what it does about that
+  speed with each further time. Otherwise it could go on pushing the platter over
+  that edge for seconds. What moves the platter in the first 0.09 s after the
+  brake has let go is the brake's doing, and is not taken for a hand.
+- Once the platter is more than 0.2° off its place, the control pushes it back
+  as well, the harder the firmer the lock is, and with the firm one with all the
+  force that the motor has. While a hand is on the platter, and for 0.35 s after
   that, it already does so from 0.11° (medium) or 0.06° (firm) on.
 - While the platter runs evenly, the control learns how the motor's pull changes
-  with the platter's angle, in steps of 1.8°, and how far the encoder's edges
-  are out of place, as a sum of three sines that repeat once, twice and three
-  times in a turn. It makes up for both. A calibration stores them, and also how
-  far each of the 48 changes of the Hall sensors in a turn is from its place:
-  from these the control finds the platter's angle again after power-on, within
-  the first turn.
+  with the platter's angle, in steps of 1.8°, forwards and in reverse each by
+  itself, and how far the encoder's edges are out of place, as a sum of three
+  sines that repeat once, twice and three times in a turn. It makes up for both
+  at every speed and torque, but learns only up to 96 rpm, for above that the
+  motor is close to its limit, and its force follows the drive differently.
+  While something else pulls at the platter, such as a hand, it learns nothing.
+  A calibration waits for that only when it pulls for much longer: with more
+  friction, what has yet to be learned looks like a hand again and again, and the
+  calibration would never end. A calibration stores all this, and also how far
+  each of the 48 changes of the Hall sensors in a turn is from its place: from 25
+  of these in a row, half a turn, the control finds the platter's angle again
+  after power-on. From then on the rotor's angle follows from the platter's, and
+  the sensors, which change a little too early or too late, only tell whether
+  edges have been lost: when a change is more than 20 edges from its place.
+  Backwards they change later than forwards. How much, the calibration
+  measures when it goes over from reverse to forwards; an angle found on the way
+  back takes that into account, and is found anew on the way forwards. The
+  motor's own field shifts them as well, by up to 0.24° when it pulls with all
+  its force, as in a start: the control takes that off.
 - From the calibration's twelve stops the control learns what it needs for a
-  stop and for the platter lock: how quickly the motor's current follows the
-  drive, which shows in how the platter still moves when the brake lets go; and
-  how strong the motor is with the platter and the slipmat. After the first six
-  stops it moves the field that holds the platter slowly forwards and back. The
-  friction keeps the platter behind the field both times: half the difference
-  is the friction, and the middle is where the field draws the rotor to, which
-  is a little off the place that the Hall sensors and the encoder tell. These
-  are stored too.
+  stop and for the platter lock. How quickly the motor stops and starts the
+  platter tells how strong it is with the platter and the slipmat. After the
+  first stop it moves the field that holds the platter slowly over 95° and back.
+  The friction keeps the platter behind the field both ways: half the difference
+  is the friction, and the middle is where the field draws the rotor to. That is
+  a little off the place that the Hall sensors and the encoder tell, and differs
+  from angle to angle, because the rotor's magnets are not evenly spaced: the
+  control keeps it for every 1.8° of a quarter of a turn, after which it comes
+  round. The field is the one that holds the platter later, so what the slow
+  turn shows is right for that. But the motor does not push against the friction
+  during it, as it does otherwise when it holds the platter, for that would hide
+  a part of it.
+- Each of the other stops tells two more things. How far the platter has gone on
+  0.09 s after the brake has let go shows whether that was too early or too
+  late: for each edge too far, a soft stop changes the speed at which the brake
+  lets go by 2 edges a second. Where the platter is after a second shows whether
+  the motor pushes too hard against the friction or not hard enough, for it is
+  to be where the brake has let go: for each edge that it is off by, a soft stop
+  changes the push by 16 of the units of which the friction has about 100. The
+  medium and the firm stops, which come later, change half as much. One stop
+  tells little: the encoder cannot tell the platter's last speed any better, so
+  it goes on a little further once and a little less the next time. The first
+  ones find what this turntable needs, and the later ones make it more exact.
+  The firm ones also show whether all this is right, and are repeated otherwise.
+  Nothing is taken over from the stops at 117 rpm and from the one at 8⅓ rpm in
+  reverse: after the longest and the shortest brakes the platter goes on a
+  little differently, and what suits these would make all the others worse.
+- The push has two parts: three eighths of the friction, and a force that the
+  stops tell, for each direction by itself, because the platter does not settle
+  the same way in both. A calibration begins with 26 units more than those three
+  eighths forwards, and 50 in reverse, which is between what the turntable needs
+  that the patch was made with, and what simulated ones do. All this is stored
+  too, and the stops that follow the calibration go on correcting it, by a
+  quarter of what the soft ones do: those in which the motor has given its full
+  force and nothing else has moved the platter. When the held platter rests more
+  than 0.26° from the field's place after a second, which the friction alone
+  cannot do, that place was wrong, and is corrected by what goes beyond.
 - For note 16 and CC 90, the same control goes to the place asked for, as
   quickly as the motor can and so that it can stop there. For auto start, it
   sets the panel's START/STOP press event.
@@ -769,6 +1064,10 @@ The motor's control:
   what its unevenness does.
 - When the platter shakes, which it should not, the control makes itself
   softer, and gives the motor back to the firmware when that does not help.
+- Each time the control begins to hold the platter, and at each edge after that
+  up to 8 edges from its place, it adds an entry to the list for the
+  calibration's data, but not while CC 90 or the calibration's slow turn moves
+  the field.
 
 `src/motor.c` says more.
 
@@ -784,16 +1083,19 @@ The other files:
   `objcopy -O binary` writes it out.
 - `cmake/toolchain-gcc.cmake` and `cmake/toolchain-clang.cmake` choose the
   toolchain. `CMakePresets.json` holds the presets.
+- `tools/read_calibration.py` is the reader of the calibration's data, and
+  `tools/read_calibration.cmd` starts it on Windows.
 
 ## The emulator test
 
-`test/` runs the firmware's own code, from the stock and from the patched
-image, on QEMU's `mps2-an385` machine: the MIDI packet dispatcher, the filter
-and handlers of the dials and of the pitch fader, the button task, the LED
-update, the refresh of the pads, the options menu, the loading and storing of
-the settings, the main loop's call at 0x61F2, and the functions the other hooks
-are in. That board's Cortex-M3 runs the Cortex-M0+ code of the turntable's
-microcontroller. Both images are changed for what the board does not have:
+`test/` runs the firmware's own code, from the stock and from the patched image,
+on QEMU's `mps2-an385` machine: the MIDI packet dispatcher, the filter and
+handlers of the dials and of the pitch fader, the button task, the LED update,
+the refresh of the pads, the options menu, the loading and storing of the
+settings, the main loop's calls at 0x61E6 and 0x61F2, and the functions the
+other hooks are in. That board's Cortex-M3 runs the Cortex-M0+ code of the
+turntable's microcontroller. Both images are changed for what the board does not
+have:
 
 - A stand-in takes the ADC task's place and only counts its calls.
 - Two more erase and program the image itself, in the board's RAM, as the
@@ -801,17 +1103,19 @@ microcontroller. Both images are changed for what the board does not have:
 - What the firmware and the patch keep below 0x20000000 is moved to 0x20004000,
   and the pins of the LEDs' rows and the strobe's timer are RAM too.
 
-The test leaves the motor's control out, as the board has no motor.
+The test leaves the motor's control out but for its division, as the board has no
+motor.
 
 A small harness (`harness.c`, `harness_asm.S`), built with the same toolchain,
-feeds the firmware 2276 USB-MIDI packets, button and pad presses, dial and
-fader readings and main loop calls in 6193 steps, and reports the firmware's
-state after each. Where the patched firmware does by MIDI what the stock
-firmware does with the 33 and 45 buttons or the 8% and 16% buttons, the stock
-firmware gets the press of the buttons. Where the patched firmware takes the
-pitch from a pitch bend, both get the pitch fader's readings at a position that
-gives the same target speed, and the stock firmware works out the speed from
-them. `run_tests.py` checks every step against a model of each firmware:
+feeds the firmware 2364 USB-MIDI packets, button and pad presses, dial and fader
+readings and main loop calls in 10339 steps, and reports the firmware's state
+after each. Where the patched firmware does by MIDI what the stock firmware does
+with the 33 and 45 buttons or the 8% and 16% buttons, the stock firmware gets
+the press of the buttons. Where the patched firmware takes the pitch from a
+pitch bend, both get the pitch fader's readings at a position that gives the
+same target speed, and the stock firmware works out the speed from them. What
+the shortcut keeps from the firmware, the stock firmware does not get.
+`run_tests.py` checks every step against a model of each firmware:
 
 - start and stop requests on each deck's channel;
 - torque and brake time across their range: the dial readings written, the
@@ -828,6 +1132,10 @@ them. `run_tests.py` checks every step against a model of each firmware:
 - the options menu: the dial, the pads and their colors, the display, what each
   press sets, and how the calibration starts and ends, during its turns and
   during one of its stops, and that there is none with the motor switched off;
+- the shortcut, with the platter standing and playing, in Platter Play and with
+  the motor switched off: the display, the platter lock, auto start, their
+  reports and what is stored; START/STOP, notes, a hand on the platter and the
+  dial without it, and START/STOP with SHIFT in the options menu;
 - the display outside the menu: a new speed for 2 s, by CC 88 and by the
   buttons, with option 13 on and off, but none at power-on; `CAL` while the
   platter turns and the control is finding its angle; and after either the
@@ -861,6 +1169,13 @@ them. `run_tests.py` checks every step against a model of each firmware:
 - the rows of LEDs, those of the display and of the buttons: each lit alone and
   in its turn, and with what the display showed at the end of a pass of the main
   loop, whatever its memory holds in between;
+- the calibration's data, for two decks: every packet of the answer against the
+  RAM, each one only while the output queue is empty, and the reports after the
+  last; asked for again in the middle, with the reports off, in the options menu
+  and through TT LINK; nothing when another deck or another message asks; and
+  none left to send after power-on;
+- that the reader takes such an answer and no older one, and finds the settings,
+  what the calibration has measured and the stops in it;
 - the reports: none before a computer connects or while option 1 is off, all of
   them when it connects and after CC 87, each one when its setting changes or a
   request is not followed, none while the output queue is busy, and the queue
@@ -872,6 +1187,7 @@ them. `run_tests.py` checks every step against a model of each firmware:
   SysEx messages and USB-MIDI cables, and pitch bends equal to the one the
   turntable reports;
 - requests while START/STOP does not drive the motor;
+- the division in the motor's control, `over`, against the exact quotient;
 - registers the patch has to preserve;
 - the rest of the patched firmware's RAM, which has to match the stock
   firmware's at every step except the two with those rounded-down values.
