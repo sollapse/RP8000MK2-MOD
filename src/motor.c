@@ -57,7 +57,7 @@ enum {
   MOTION = 0x200004A4,    /* +0 bit 7 the motor has no power; +4 the command, 0x8000 none, above it forwards; +0x4C the
                              target period */
   OWN = 0x1FFFF400,       /* the settings (settings.c), bit 4 the motor has been calibrated: */
-  MEASURED = 16, KIND = 2, /* the kind of its calibration: those of earlier versions have another number in `kind`, or none */
+  MEASURED = 16, KIND = 3, /* the kind of its calibration: those of earlier versions have another number in `kind`, or none */
   LOCK = OWN + 5,         /* the platter lock, 0 off, 32 soft, 64 medium, 96 firm; */
   ARC = OWN + 7,          /* Control Change 91, how far Control Change 90 moves the platter, 127 for 180 degrees; */
   AUTO = OWN + 8,         /* not 0: a hand starts the platter; */
@@ -82,14 +82,14 @@ enum {
   HYSTERESIS = EDGE / 100 * 35, /* how much later the encoder gives an edge backwards than forwards */
   FULL_DRIVE = 12000,
   /* The motor, measured on the turntable: its force for each 100 of the drive up to KNEE; above that it grows faster, up to
-     MOST at TOP, where the motor's electronics limit the current. After 0.8 ms the current follows the drive gradually, up to
-     KNEE within 15 ms and above it within 17, LAG tenths of a millisecond in the mean. */
+     MOST at TOP, where the motor's electronics limit the current. After 0.8 ms the current follows the drive gradually, LAG
+     tenths of a millisecond later in the mean: estimate(). */
   GAIN = 86, KNEE = 2000, TOP = 4480, MOST = 8900, LAG = 103,
   KEEP = 6000,            /* the drive for all that the motor can do; */
   COOL = 2688,            /* that which it can keep up, about the firmware's at the torque dial's left stop */
   FRICTION = 120,         /* that of the turning platter; */
   GRIP = 1024,            /* the stopped one's, 1/16, and `glide` and `creep` as well, unless a calibration has measured others */
-  GLIDE = 96, CREEP = 26, CREEP_BACK = -50,
+  GLIDE = 32, CREEP = 26, CREEP_BACK = -50,
   PERIOD = 800, PART = 16,  /* the motor's own pull comes round four times in a turn; it is kept for every 16 edges */
   /* The control's force while the platter runs: for each edge a second that the speed is off by, and for each edge that the
      platter is behind; and the brake's last force, and what of that counts for each edge a second below 2. */
@@ -99,7 +99,7 @@ enum {
      second; how hard a hand may pull before the drive answers that; and what the friction's spring takes for each edge, 1/16.
      No phase gets more of the field than 1875. Up to that the current of each phase grows evenly with its drive, beyond it more
      than twice as fast: a field of 2688 points up to 3 edges beside its place, by the rotor's angle, and one of 4480 as well. */
-  FIELD = 1840, ZONE = 2 * EDGE, SLOW = 6, STIFF = 11, DAMP = 100, HAND = 200, SPRING = 352,
+  FIELD = 1840, ZONE = 2 * EDGE, SLOW = 6, STIFF = 11, DAMP = 129, HAND = 200, SPRING = 352,
   /* A hand starts the platter: how many edges it has to turn it, the held one and the free one, and how fast, 10 rpm; and the
      force with which the motor brakes a platter that the hand has made too fast, until the hand has let go. */
   TURN = 44, FREE = 178, FAST = 533, GENTLE = 2500,
@@ -492,7 +492,7 @@ CODE void edges(struct motor *d) {
         s32 here = d->position - to - d->anchor, way = here - d->turned;
         u32 took = at - d->pulled_at;
         d->shakes = beyond(way, 1) && here * d->turned <= 0
-                        && (took < 2160000 || (took < 19200000 && d->work + d->worked > 0)) ? d->shakes + 1 : 0;
+                        && (took < 33 << 16 || (took < 73 << 18 && d->work + d->worked > 0)) ? d->shakes + 1 : 0;
         d->pulled_at = at;
         d->turned = here;
         d->worked = d->work;
@@ -655,6 +655,14 @@ ONCE void learn(struct motor *d, s32 ahead) {
    - When an edge is overdue, by an eighth of the way, the platter is at most as fast as that allows.
    - `ahead` is the speed that the platter will have once the drive has come to balance the rest: what a new command can still
      change. That takes the shorter, the more serve() overdrives the current: `lead`. */
+/* What pulls at the platter besides the motor: `other`, and the friction against its way. A platter that runs loses 0.25/s of its
+   speed to that. One that is held creeps less, as the recordings of a turntable's stops show: its bearing resists with some 15
+   for each edge a second, up to 30. Only 4 of that is reckoned with: where a bearing resists less, the platter swings to and
+   fro after a stop, and `calm` can only act against a swing that is not taken to have ended. */
+CODE s32 rest(struct motor *d, s32 v) {
+  return (d->other >> 8) - (d->has == HOLDING ? bounded(v >> 14, 32) : v >> 18);
+}
+
 ONCE void estimate(struct motor *d) {
   struct learned *l = learned();
   u32 now = d->clock, time = now - d->served_at, idle = now - d->edge_at;
@@ -662,33 +670,41 @@ ONCE void estimate(struct motor *d) {
   u8 slot = now >> 14;
   while (d->slot != slot) d->line[++d->slot & 3] = d->given;
   d->served_at = now;
-  if (time > 48000) time = 48000;
+  if (time > 188 << 8) time = 188 << 8; /* 1 ms */
   a = (d->line[(slot - 2) & 3] - has) * (s32)(time >> 3) >> 10;
   /* The current goes on from the drive that it `has` followed so far to the given one: within 15 ms below KNEE, and within
-     17 above it. The brake has to know that well, for it lets go by it. A turntable's recordings have shown some 2 ms less,
-     but a brake that lets go too late pushes the platter back, and that shows more than one that lets go too early. What is
-     left of that error `glide` makes up for. In a hold 5 ms are taken below KNEE: with these the platter comes to rest
-     soonest after a knock; with 15 it would often go on trembling over one edge. */
-  d->current = bounded(d->current + (a * (d->has != HOLDING && !beyond(has, KNEE) ? 41 : 116) >> 4), MOST << 8);
+     13 above it, as a turntable's recordings have shown. The brake has to know that well, for it lets go by it; what is left
+     of its error `glide` makes up for. In a hold 5 ms are taken below KNEE: with these the platter comes to rest soonest
+     after a knock; with 15 it would often go on trembling over one edge. */
+  d->current = bounded(d->current + (a * (d->has == HOLDING ? 116 : beyond(has, KNEE) ? 150 : 41) >> 4), MOST << 8);
   acting = d->acting = (d->current >> 8) * d->weight >> 8;
   s32 own = ripple(0); /* the motor's own pull, and in a hold the friction: forces, which move a heavier platter less */
   if (d->has == HOLDING) {
-    held = bounded(bounded(d->counted - d->root, 30) * EDGE + x - d->seat, 8 * EDGE) >> 12;
+    held = bounded(bounded(d->counted - d->root, 30) * EDGE + x - d->seat, 183 << 21) >> 12; /* 8 edges */
     held = (held * (pull(d->field << 8, d) >> 6) >> 5) * 179 >> 16; /* 2 pi / 400 of the field's force for each edge */
-    own -= d->rub[0] * 16;
+    /* In the first second after a stop the friction is taken to balance the push, for the platter stays where the two do, and
+       to be a spring about that place, as stiff as the field. What was left over would have the platter seem to creep, and `by`
+       and `calm` would go by that. Later, or once a hand has touched it, something else may move the platter, and then the
+       friction is what `rub` tells. */
+    s16 *rub = d->rub;
+    if (!(d->learned | d->touched)) {
+      ++rub;
+      held *= 2;
+    }
+    own -= *rub * 16;
   }
   acting -= held;
   if (d->has != BRAKING) acting += own * d->weight >> 16;
-  a = acting + (d->other >> 8) - (v >> 18); /* the friction: 0.25/s of the speed */
+  a = acting + rest(d, v);
   if (d->served_in != d->times_in) {
     u32 before = time > idle ? time - idle : 0;
-    u32 took = d->edge_at - d->fixed_at + (d->has == RUNNING ? 250077 << d->soft : 384000); /* + 5.2 or 8 ms */
+    u32 took = d->edge_at - d->fixed_at + (d->has == RUNNING ? 61 << 12 << d->soft : 187 << 11); /* + 5.2 or 8 ms */
     s32 *uneven = &d->uneven[(d->position + !d->forwards) & 3], line = (d->forwards ? 0 : EDGE - HYSTERESIS) + *uneven, off;
     line -= l->out += (misplaced(l) - l->out) >> 3; /* the sine has steps, of 8 edges */
     s32 more = change(a, before);
     x += ((v + more / 2) >> 12) * (s32)((before + 8) >> 4);
     v += more;
-    off = bounded(bounded(d->position - d->counted, 30) * EDGE + line - x, 4 * EDGE);
+    off = bounded(bounded(d->position - d->counted, 30) * EDGE + line - x, 183 << 20); /* 4 edges */
     x = line;
     if (d->has == RUNNING && !beyond(off, EDGE / 8 - 1)) { /* a fifth of that is the edge's own error */
       x -= (off >> 8) * 51;
@@ -705,9 +721,9 @@ ONCE void estimate(struct motor *d) {
       stronger *= 50;
     }
     v += faster;
-    if (d->has != BRAKING && d->strong != WEIGHING) d->other = bounded(d->other + stronger, 10000 * 256);
+    if (d->has != BRAKING && d->strong != WEIGHING) d->other = bounded(d->other + stronger, 10240 * 256);
     if (d->has == RUNNING) l->total += d->other - l->mean;
-    a = acting + (d->other >> 8) - (v >> 18);
+    a = acting + rest(d, v);
     d->served_in = d->times_in;
     d->counted = d->position;
     d->fixed_at = d->edge_at;
@@ -717,14 +733,14 @@ ONCE void estimate(struct motor *d) {
   x += ((v + more / 2) >> 12) * (s32)((time + 8) >> 4); /* rounded: what is cut off in each pass would add up */
   v += more;
   x += out; /* the encoder gives the next edge as much earlier */
-  if (x > EDGE + EDGE / 8 || x < low) {
-    x = within(x, low, EDGE + EDGE / 8);
-    s32 most = UDIV(EDGE + EDGE / 4, within((now - d->fixed_at) >> 8, 32, 1 << 20)) << 8;
+  if (x > 103 << 19 || x < low) { /* 1 1/8 edges */
+    x = within(x, low, 103 << 19);
+    s32 most = UDIV(229 << 18, within((now - d->fixed_at) >> 8, 32, 1 << 20)) << 8;
     v = bounded(v, most);
     if (d->has == HOLDING) d->other -= (a * (s32)(time >> 4) >> 4) * 140 >> 12; /* within about 40 ms */
   }
   d->place = x - out;
-  d->speed = v = bounded(v, 7000 * 65536);
+  d->speed = v = bounded(v, 7168 * 65536);
   /* what the current goes on doing after this pass, by `lead`: * 6.55, as a tenth of a millisecond adds to the speed */
   if (d->lead != d->led) {
     d->led = d->lead;
@@ -739,12 +755,12 @@ CODE void take(struct motor *d, u32 as) {
   u32 now = d->clock, idle = now - d->edge_at, took = d->edge_at - d->times[(d->times_in - 5) & 7];
   if (d->has == as) return;
   if (!d->has) {
-    s32 speed = d->same > 4 && took > 32000 && idle < took ? UDIV(4 * EDGE, took) : 0;
+    s32 speed = d->same > 4 && took > 31999 && idle < took ? UDIV(183 << 20, took) : 0; /* 4 edges */
     d->served_at = now;
     d->served_in = d->times_in;
     d->counted = d->position;
     if (!d->forwards) speed = -speed;
-    d->place = EDGE / 2;
+    d->place = 183 << 17; /* half an edge */
     d->speed = speed * 65536;
     d->fixed_at = speed ? d->edge_at : now;
     d->current = force(d->drive_smooth * 8) << 8;
@@ -902,7 +918,7 @@ ONCE s32 move(struct motor *d, s32 time, s32 most) {
   d->moves = beyond(way, 128) || beyond(d->go, 65536);
   most -= most >> 3;
   a = bounded((way - ((v - f) << 3) - ratio((v * (v < 0 ? -v : v) - f * (f < 0 ? -f : f)) * 16, most >> 3)) * 16, most);
-  d->go = bounded(d->go + change(a, time * 64), 7000 * 65536);
+  d->go = bounded(d->go + change(a, time * 64), 7168 * 65536);
   slide(d, time);
   return a;
 }
@@ -930,10 +946,13 @@ CODE void serve(struct motor *d) {
   if (left) lock = stage << 5;
 
   if (d->has == BRAKING) {
-    ahead += (d->side ? -d->glide : d->glide) * 4096;
+    s32 more = (d->side ? -d->glide : d->glide) * 4096;
+    ahead += more;
     if (!(beyond(ahead, 5 * 65536) || beyond(d->current, 516 * 256)) || idle >> 22 || (now - d->since) >> 27) { /* 0.09 s, 2.8 s */
-      if (holds()) take(d, HOLDING); /* it stands */
-      else d->has = FIRMWARE;
+      if (holds()) { /* it stands; without `more` the hold would take it for one that turns back, and push it on */
+        d->speed += more;
+        take(d, HOLDING);
+      } else d->has = FIRMWARE;
     }
   }
 
@@ -1034,7 +1053,9 @@ CODE void serve(struct motor *d) {
        while a hand pulls at the platter. */
     if (d->same == 1 && !hand) ahead >>= d->flips;
     lead = within((((ahead < 0 ? -ahead : ahead) >> 16) - 5) * 6, 64, 256);
-    calm = bounded(ahead, SLOW << 16) >> 13; /* 8 for each edge a second: too weak to move a platter that stands */
+    /* 8 for each edge a second: too weak to move a platter that stands. But on top of the push after a stop it can, so the hold
+       has to begin with the right speed. */
+    calm = bounded(ahead, SLOW << 16) >> 13;
     ahead = beyond(ahead, SLOW << 16 << sweep * 3);
     /* The field comes on within 20 ms, but not until the Hall sensors have changed after power-on, for before that nothing tells
        the rotor's angle.
@@ -1044,30 +1065,33 @@ CODE void serve(struct motor *d) {
        has measured it better.
        After a stop that second also tells two things:
        - `sum`, how far the platter had gone on after 87 ms: the brake has let go too early, or too late if it had gone back.
-         That corrects `glide`, by 2 edges a second for each edge. An eighth of an edge is right there, for the encoder shows
-         it later when the platter goes back.
+         That corrects `glide`: by 8 edges a second for each edge after the calibration's soft stops, which come first, by 4
+         after its medium ones, by 2 after its firm ones, and by 1 after those that follow a calibration. 3/16 of an edge are
+         right there, for the encoder shows it later when the platter goes back: with less than that the brake would let go too
+         late, and throw the platter back.
        - `by`, where the platter is now: it is to be where the brake has let go. If it is not, the motor has pushed too hard
-         against the friction, or not hard enough. That corrects the `creep` for that way, by 16 for each edge.
-       That much only the calibration's soft stops do, which come first; its medium and firm ones half of it, and a quarter
-       those after a calibration. One stop tells little, for the platter still turns a little when the brake lets go, once
-       faster and once slower. But the first ones have to find what this turntable needs, which may be far from what the
-       calibration begins with, and the later ones should only follow what changes. No stop counts for more than two edges,
-       for something may have pushed the platter. The calibration's first stop does not count: in that the field's place is
-       not known yet, and draws the platter away. Nor do its stops 10, 7 and 6, the bits of 0x4C0: from 117 rpm, and from 8
-       1/3 in reverse. After these longest and shortest brakes the platter goes on differently, by up to two edges, and a
-       `glide` that suits them would be wrong for all the others. The list of the stops shows whether the lock holds then too.
+         against the friction, or not hard enough. That corrects the `creep` for that way: by 16 for each edge after the soft
+         stops, by 8 after the medium and the firm ones, and by 4 after those that follow a calibration.
+       One stop tells little, for the platter still turns a little when the brake lets go, once faster and once slower. But the
+       first ones have to find what this turntable needs, which may be far from what the calibration begins with, and the later
+       ones should only follow what changes. No stop counts for more than two edges, for something may have pushed the platter.
+       The calibration's first stop does not count: in that the field's place is not known yet, and draws the platter away. Nor
+       do its stops 10, 7 and 6, the bits of 0x4C0: from 117 rpm, and from 8 1/3 in reverse. After these longest and shortest
+       brakes the platter goes on differently, by up to two edges, and a `glide` that suits them would be wrong for all the
+       others. The list of the stops shows whether the lock holds then too.
        The calibration's firm stops, after a short and a long brake each way, are its check as well: when the platter has not
        stayed within 0.1 degrees of its place, it turns and stops that way once more, 16 times in all at most: `skip`.
        All this is for the next hold: this one leaves the platter where it is. */
     if (d->known && (d->level += step * 32) > FIELD << 8) d->level = FIELD << 8;
     if (sweep ? sweep > 1 : !d->learned && (now - d->pushed_at) >> 24 > 3) { /* 1.05 s, or 1.4 after a hand */
+      d->rub[0] = d->rub[1]; /* the friction balances the push: estimate() goes on from there */
       if (!sweep && d->known) {
         if (!left) d->next = bounded(d->next - bounded(beyond(by, 37), 32), 60 * 16);
         if (!((0x4C0 >> left | d->touched) & 1)) {
           s32 to = 1 - d->side * 2, few = stage >> 1;
           s8 *c = &d->creep[d->side];
           *c = bounded(*c - ((bounded(by, 32) + few) >> few), 120);
-          d->glide = bounded(((d->sum * to - 2) * 2 >> few) + d->glide, 160);
+          d->glide = bounded(((d->sum * to - 3) * 16 >> stage) + d->glide, 240);
         }
       }
       d->learned = 1;
@@ -1234,15 +1258,15 @@ CALLED idle_task(void) {
   if (!ready) BYTE(GUIDE) = NOWHERE;
   if (guide(d)) ;
   else if (!ready || (d->has == HOLDING && !holds())) d->has = FIRMWARE;
-  else if (!d->has && holds() && idle > 14400000) take(d, HOLDING); /* it has stood still for 0.3 s */
+  else if (!d->has && holds() && idle >> 18 > 54) take(d, HOLDING); /* it has stood still for 0.3 s */
   if (d->has) {
     idle_reset();
     serve(d);
     if (d->has) return;
-  } else if (idle > 4800000 || d->same == 1) { /* the free platter stands, or has just turned round */
+  } else if (idle > 147 << 15 || d->same == 1) { /* the free platter stands, or has just turned round */
     d->rest = d->position;
     d->armed = ready;
-  } else if (d->armed && BYTE(AUTO) && d->same > 4 && idle < 180000) { /* does a hand start it? */
+  } else if (d->armed && BYTE(AUTO) && d->same > 4 && idle < 11 << 14) { /* does a hand start it? */
     s32 far = d->position - d->rest;
     if (BYTE(PANEL20) & 1 && far < 0) far = -far;
     if (far > FREE && d->edge_at - d->times[(d->times_in - 5) & 7] < 4 * 48000000 / FAST) start(d);

@@ -47,7 +47,7 @@ project(RP8000mk2v113_midi_mod LANGUAGES ASM)
 set(STOCK_SHA256 358140aa448d8f6bee4414fd455dd46b3107d282bb073d7455a4aa6ca4dbcd4a)
 # The update file last tested on the turntable; the build says whether its
 # output is the same.
-set(TESTED_SHA256 8b510020237660b6116bd468e184ac468136e9c3b1542f7a1e98f9f96c53eb90)
+set(TESTED_SHA256 60e7ac8049d84b6f6c682c4d3bcee41e7eef72f24a039e49a6ce087c0d72e0db)
 set(OUTPUT_FILE "${CMAKE_CURRENT_BINARY_DIR}/RP8000mk2v113_midi-mod.bin")
 set(CPU_FLAGS -mcpu=cortex-m0plus -mthumb)
 

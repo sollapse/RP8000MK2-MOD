@@ -210,7 +210,7 @@ CALLED load_options(void) {
   OWN->guide = NOWHERE;
   OWN->guided = OWN->held = OWN->connected = OWN->page = OWN->text_time = OWN->left = OWN->keys = OWN->dump = 0;
   OWN->row = OWN->rows[0] = OWN->rows[4] = 0;
-  if (((u16 *)to)[-3] != 2) options &= ~MEASURED; /* `kind` in motor.c: not this version's, whose calibration has measured less
+  if (((u16 *)to)[-3] != 3) options &= ~MEASURED; /* `kind` in motor.c: not this version's, whose calibration has measured less
                                                      or something else */
   apply(options & 255 & ~OLD);
 }

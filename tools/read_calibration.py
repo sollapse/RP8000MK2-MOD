@@ -133,7 +133,7 @@ def check(memory):
     point(calibrated, "Calibrated." if calibrated else "Not calibrated, or the calibration has been ended early.")
     point(30 <= grip / 16 < 250, "Friction: %.0f (usually 50 to 200)." % (grip / 16))
     point(150 <= weight <= 600, "Effect of the motor's force: %d (256 with a record, more without one)." % weight)
-    point(abs(glide) < 160, "End of the brake: the platter still turns at %.1f steps a second (10 is the limit)." % (glide / 16))
+    point(abs(glide) < 240, "End of the brake: the platter still turns at %.1f steps a second (15 is the limit)." % (glide / 16))
     point(0 < 3 * grip / 128 + push[0] and 0 < 3 * grip / 128 - push[1] and max(map(abs, push)) < 120,
           "Push after a stop: %.0f forwards, %.0f in reverse (more than 0, usually less than the friction)." % (
               3 * grip / 128 + push[0], 3 * grip / 128 - push[1]))
@@ -203,7 +203,7 @@ def describe(memory):
              "", "What the calibration has measured", "",
              "How much the motor's force moves the platter (256 with a 12-inch record): %d" % weight,
              "Friction of the standing platter (the motor's greatest force is 8900): %.0f" % (grip / 16),
-             "How fast the platter still turns when the brake lets go, in steps of the encoder a second (6 without a "
+             "How fast the platter still turns when the brake lets go, in steps of the encoder a second (2 without a "
              "calibration): %.1f" % (glide / 16),
              "Push after a stop, three eighths of the friction and what the stops have told (26 forwards and -50 in reverse "
              "without a calibration): %+.0f and %+d, %+.0f and %+d" % (

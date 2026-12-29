@@ -216,9 +216,9 @@ of their own; of a number with more than one byte, the lowest comes first:
 | 1024-1025     | 1 of 16 bits           | How much the motor's force moves the platter: 256 with a 12-inch record, more without one                                                                                                                                                             |
 | 1026-1027     | 1 of 16 bits, signed   | How far the field holds the rotor from the place that the Hall sensors and the encoder tell, in 1/16 of an edge                                                                                                                                       |
 | 1028-1029     | 1 of 16 bits, signed   | The friction of the standing platter, in 1/16 of that unit                                                                                                                                                                                            |
-| 1030-1031     | 1 of 16 bits, signed   | How fast the platter still turns when the brake reckons that it stands, in 1/16 of an edge a second; 96 without a calibration                                                                                                                         |
+| 1030-1031     | 1 of 16 bits, signed   | How fast the platter still turns when the brake reckons that it stands, in 1/16 of an edge a second; 32 without a calibration                                                                                                                         |
 | 1032, 1033    | 2 of 8 bits, signed    | The force with which the motor pushes the platter after a stop, besides three eighths of the friction, in that unit and + forwards: from playing forwards, and in reverse; 26 and -50 without a calibration                                           |
-| 1034-1035     | 1 of 16 bits           | 2 once a calibration of this version of the patch has measured what the control needs for a stop                                                                                                                                                      |
+| 1034-1035     | 1 of 16 bits           | 3 once a calibration of this version of the patch has measured what the control needs for a stop                                                                                                                                                      |
 | 1036-1037     | 1 of 16 bits, signed   | How much later the Hall sensors change in reverse than forwards: the sum of all 48 changes in a turn, in 1/8 of an edge                                                                                                                               |
 | 1496          | 1 of 8 bits            | The place in the list, 0-255, that is written next. It has the oldest entry                                                                                                                                                                           |
 | 1500-2523     | 256 of 32 bits         | The list of the last stops: see below                                                                                                                                                                                                                 |
@@ -462,7 +462,7 @@ Platter lock:
   leaves it.
 - Against a lighter hand, the firmer lock is also the tighter one. In a
   simulation, a push of 120 g at the rim moves the firmly held platter by 0.5°
-  and one of 210 g by 1.1°. While the push goes on, the motor brings it back to
+  and one of 210 g by 1.0°. While the push goes on, the motor brings it back to
   0.2° and 0.4° from its place. Once the motor has been calibrated, it answers
   even a push of 6 g at the rim, and before that one of 13 g.
 - It works at every brake time and torque, and goes on without a computer.
@@ -586,18 +586,21 @@ In these stops the motor gave all the force that it has almost until the
 platter stood, so they cannot get much shorter. Since then the brake ends
 gently: in a simulation of that turntable this adds 0.04 s with the firm or the
 medium platter lock and 0.05 s with the soft one, in which the platter turns by
-0.2 to 0.3° more. With the firm lock and without a record, that turntable now
-stops in 0.13, 0.22, 0.27 and 0.44 s from these four speeds.
+0.2 to 0.3° more. With the firm lock and without a record, that turntable then
+stopped in 0.12, 0.21, 0.26 and 0.43 s from these four speeds.
 
 After the stop the platter went on to swing by 2 to 4° with the firmware. With
 the platter lock on and the motor calibrated, it comes to rest where the brake
 lets go, within a step or two of the encoder, which are 0.11° each. A recording
 of 16 stops on that turntable, with the firm lock, from these four speeds
 forwards and in reverse, shows the platter no more than one step away from there
-in 14 of them, and two steps in the other two; a second after the brake it was
-0.06° away on average. In a simulation of five platters with different friction
-it moves over 0.11° on average while it settles, and over less than 0.18° in
-nine stops out of ten, with every strength of the lock.
+in 15 of them, and two steps in the other one; a second after the brake it was
+0.02° away on average. Forwards it took 1.1 steps on average, the last one
+within 0.5 s. In reverse it took 2.4, usually one on and one back, and in two of
+the eight stops a step came more than a second after the brake. In a simulation
+with that turntable's bearing, the platter moves over 0.06° on average while it
+settles, and over less than 0.12° in nine stops out of ten, with every strength
+of the lock.
 
 The platter's wow and flutter at a torque of 100, as the turntable's own encoder
 shows it (weighted, rms, without the encoder's own error and what the record
@@ -653,7 +656,7 @@ In reverse the simulation gives the same figures for the patch, at every torque.
 - The stock update file `RP8000mk2v113.bin` from Reloop, SHA-256
   `358140aa448d8f6bee4414fd455dd46b3107d282bb073d7455a4aa6ca4dbcd4a`. It is not
   part of this repository. The build overwrites 206 bytes of its code and 2684
-  bytes of functions that nothing in it uses, and adds 9373 bytes in flash that
+  bytes of functions that nothing in it uses, and adds 9381 bytes in flash that
   the stock file leaves erased.
 - CMake 3.20 or later (3.21 for the presets), and Ninja or Make.
 - One Arm toolchain, with its C compiler but without a C library:
@@ -661,7 +664,7 @@ In reverse the simulation gives the same figures for the patch, at every torque.
     package on Debian and Ubuntu, or the Arm GNU Toolchain;
   - LLVM: `clang`, `ld.lld` and `llvm-objcopy`.
 
-  The C code has been built with LLVM only so far. The patch leaves 19 bytes of
+  The C code has been built with LLVM only so far. The patch leaves 11 bytes of
   the range that the update programs; should a compiler make more code of it
   than fits, the build stops and says so.
 - For the emulator test, which is optional: Python 3 and `qemu-system-arm`.
@@ -956,15 +959,16 @@ The motor's control:
   current from what it has asked for. In recordings of one turntable's stops the
   motor's force faded with a time constant of 13 to 15 ms at the end of the
   brake. The control takes 15 ms up to a fifth of the motor's greatest force,
-  and 17 above it. The brake goes by that, for it has to let go at the right
-  moment. The 2 ms more are on purpose: when it lets go too late, it pushes the
-  platter back, and that shows more than when it lets go a little too early.
-  What remains of the error, the control learns in the turntable that it runs
-  in: how far the platter goes on after a stop tells how fast it still turned
-  when the brake let go, up to 1.1° a second, and the next brake goes on for that
-  much longer. While it holds the platter it counts on 5 ms up to that fifth:
-  with these, a simulated platter comes to rest soonest after a knock, and with
-  15 it often went on trembling over one of the encoder's edges.
+  and 13 above it. The brake goes by that, for it has to let go at the right
+  moment. What remains of the error, the control learns in the turntable that it
+  runs in: how far the platter goes on after a stop tells how fast it still
+  turned when the brake let go, up to 1.7° a second. The next brake goes on for
+  that much longer, and the platter lock starts from that speed. Otherwise it
+  would take the platter for one that swings back, push it on, and pull it back
+  at the encoder's next edge. While the control holds the platter it counts on
+  5 ms up to that fifth: with these, a simulated platter comes to rest soonest
+  after a knock, and with 15 it often went on trembling over one of the
+  encoder's edges.
 - The processor cannot divide, and the library's division takes some 150 cycles.
   What the control works out most often, at each of the encoder's edges and in
   each pass of the main loop, does without it: it multiplies by a reciprocal
@@ -981,7 +985,13 @@ The motor's control:
   point up to 0.3° beside its place, depending on the rotor's angle, and draw the
   platter there.
 - The friction that stops the platter is like a spring and would swing it back,
-  so the motor pushes against that.
+  so the motor pushes against that. In the first second after a stop, unless a
+  hand touches the platter, the control takes the two to balance where the
+  platter stands, and the friction to be a spring about that place. The
+  recordings also show that the bearing resists a held platter that creeps. The
+  control reckons with a quarter of that: where a bearing resists less, the
+  platter swings to and fro after a stop, and the control can only act against a
+  swing that it does not take to have ended.
 - The brake uses all of the motor's force, and from about 4 rpm on (firm,
   medium) or 5 (soft) one that falls with the speed. With all of it up to the
   end the platter would still turn by up to 0.25 rpm, on or back, when the brake
@@ -1030,21 +1040,23 @@ The motor's control:
   turn shows is right for that. But the motor does not push against the friction
   during it, as it does otherwise when it holds the platter, for that would hide
   a part of it.
-- Each of the other stops tells two more things. How far the platter has gone on
-  0.09 s after the brake has let go shows whether that was too early or too
+- Each of the other stops tells two more things. How far the platter has gone
+  on 0.09 s after the brake has let go shows whether that was too early or too
   late: for each edge too far, a soft stop changes the speed at which the brake
-  lets go by 2 edges a second. Where the platter is after a second shows whether
-  the motor pushes too hard against the friction or not hard enough, for it is
-  to be where the brake has let go: for each edge that it is off by, a soft stop
-  changes the push by 16 of the units of which the friction has about 100. The
-  medium and the firm stops, which come later, change half as much. One stop
-  tells little: the encoder cannot tell the platter's last speed any better, so
-  it goes on a little further once and a little less the next time. The first
-  ones find what this turntable needs, and the later ones make it more exact.
-  The firm ones also show whether all this is right, and are repeated otherwise.
-  Nothing is taken over from the stops at 117 rpm and from the one at 8⅓ rpm in
-  reverse: after the longest and the shortest brakes the platter goes on a
-  little differently, and what suits these would make all the others worse.
+  lets go by 8 edges a second, a medium one by 4, and a firm one by 2. 3/16 of
+  an edge are right, for the encoder shows it later when the platter goes back.
+  Where the platter is after a second shows whether the motor pushes too hard
+  against the friction or not hard enough, for it is to be where the brake has
+  let go: for each edge that it is off by, a soft stop changes the push by 16
+  of the units of which the friction has about 100, and a medium or a firm one,
+  which come later, by 8. One stop tells little: the encoder cannot tell the
+  platter's last speed any better, so it goes on a little further once and a
+  little less the next time. The first ones find what this turntable needs, and
+  the later ones make it more exact. The firm ones also show whether all this
+  is right, and are repeated otherwise. Nothing is taken over from the stops at
+  117 rpm and from the one at 8⅓ rpm in reverse: after the longest and the
+  shortest brakes the platter goes on a little differently, and what suits
+  these would make all the others worse.
 - The push has two parts: three eighths of the friction, and a force that the
   stops tell, for each direction by itself, because the platter does not settle
   the same way in both. A calibration begins with 26 units more than those three

@@ -169,9 +169,9 @@ NOWHERE = -128
 MAY_START, NO_16, MEASURED, SHOW_SPEED, OLD = 4, 8, 16, 64, 160
 TURNS = 84  # those of a calibration, and its stops, which come last
 KEPT = 380  # the bytes that are stored with a calibration: a word with the options, then what it has measured,
-KIND = 2 << 16  # in the last word but one, with two bytes of that: a calibration of an earlier version has not 2 there
+KIND = 3 << 16  # in the last word but one, with two bytes of that: a calibration of an earlier version has not 3 there
 SENT = 1390  # the packets with the control's memory: the first, 1388 halfwords, and the last
-UNMEASURED = struct.pack('<III', 256, 96 << 16 | 1024, KIND | 0xCE1A)  # what the brake and the lock go by without one
+UNMEASURED = struct.pack('<III', 256, 32 << 16 | 1024, KIND | 0xCE1A)  # what the brake and the lock go by without one
 # What the display shows instead of the pitch: in the options menu, which options
 # the pads show; what a press has set: the platter lock, auto start, and the
 # other options; and CAL.
@@ -1512,7 +1512,7 @@ def scenarios(divide):  # where the patched image has `over`
     call(STORE, want={'f0': stored(2 | MEASURED)}, note='others')
     poke('table7', 0, 4)
     power_on(0, stored(2 | MEASURED), {'op': 2 | MEASURED}, 'the options and the tables from the second place')
-    for kind in 0xFFFFFFFF, 0xF10E, KIND // 2 | 0xF10E, 2 * KIND | 0xF10E, 257 * KIND:
+    for kind in 0xFFFFFFFF, 0xF10E, KIND - 0x10000 | 0xF10E, 2 * KIND | 0xF10E, 257 * KIND:
         poke('kind1', kind, 4, note='less than that, or something else, as earlier versions have stored it:')
         power_on(0, stored(2 | MEASURED), {'op': 2}, 'no calibration then')
         power_on(stored(3 | MEASURED), stored(2 | MEASURED), {'op': 3 | MEASURED}, 'but in the first place')
@@ -3092,7 +3092,7 @@ def reader_errors():  # what tools/read_calibration.py does not understand in a 
     words = ' '.join('\n'.join(reader['describe'](bytes(memory))).split())
     for wanted in ('ok Calibrated.', 'Platter lock: medium. Auto start: off (in the menu: platter lock firm, auto start on). 16 2/3 rpm: on.',
                    'Torque: 100 of 127. Brake time: 5 of 127. Speed: 45 rpm.', '(256 with a 12-inch record): 256 Friction',
-                   'greatest force is 8900): 64', '(6 without a calibration): 6.0', 'without a calibration): +24 and +26, -24 and -50',
+                   'greatest force is 8900): 64', '(2 without a calibration): 2.0', 'without a calibration): +24 and +26, -24 and -50',
                    '90.00 0.217 0.11 0.00 0.11 0.11 0.250:+0.11'):
         if wanted not in words:
             errors.append(f'its words do not have: {wanted}')
